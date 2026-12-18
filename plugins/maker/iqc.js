@@ -1,4 +1,4 @@
-import uploadImage from '../../control/ugUploade.js'
+import uploadPutIcu from '../../control/uploadPutIcu.js'
 import axios from 'axios'
 
 let handler = async (m, { sock, conn, text, usedPrefix, command }) => {
@@ -17,7 +17,7 @@ let handler = async (m, { sock, conn, text, usedPrefix, command }) => {
       let media = await q.download()
       if (!media) throw new Error('Gagal mendownload media dari WhatsApp.')
 
-      let imageUrl = await uploadImage(media)
+      let imageUrl = await uploadPutIcu(media)
       let message = teks?.trim() || ' '
       let apiUrl = `https://api.zansxart.me/api/maker/iqc?text=${encodeURIComponent(message)}&image=${encodeURIComponent(imageUrl)}`
 

@@ -1,5 +1,5 @@
 import fetch from 'node-fetch';
-import { UploadFileUgu } from '../../control/ugUploade.js';
+import uploadPutIcu from '../../control/uploadPutIcu.js';
 
 let handler = async (m, { sock, conn, args, usedPrefix, command }) => {
    const client = sock || conn;
@@ -20,21 +20,20 @@ let handler = async (m, { sock, conn, args, usedPrefix, command }) => {
       if (!media) return m.reply('Gagal mengunduh media.');
 
       try {
-         const uploadResult = await UploadFileUgu(media);
-         audioUrl = typeof uploadResult === 'string' ? uploadResult : uploadResult?.url;
+         audioUrl = await uploadPutIcu(media);
 
          if (!audioUrl) {
-            return m.reply('Gagal mendapatkan URL dari ugUploade.');
+            return m.reply('Gagal mendapatkan URL audio dari put.icu.');
          }
       } catch (e) {
          console.error('[whatmusic upload error]', e);
-         return m.reply('Gagal mengunggah media via ugUploade: ' + (e?.message || e));
+         return m.reply('Gagal mengunggah media via put.icu: ' + (e?.message || e));
       }
    } else if (args[0] && /^https?:\/\//i.test(args[0])) {
       // Jika user memasukkan URL langsung
       audioUrl = args[0].trim();
    } else {
-      return m.reply(`Reply pesan audio/video atau sertakan link audio.\n\nContoh:\n• Reply audio: *${usedPrefix + command}*\n• Pakai link: *${usedPrefix + command} https://h.uguu.se/DvwHTiXv.mp3*`);
+      return m.reply(`Reply pesan audio/video atau sertakan link audio.\n\nContoh:\n• Reply audio: *${usedPrefix + command}*\n• Pakai link: *${usedPrefix + command} https://put.icu/contoh.mp3*`);
    }
 
    await m.reply('Mencari informasi lagu...');

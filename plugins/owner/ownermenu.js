@@ -1,20 +1,33 @@
 import fs from "fs"
 
 const getOwnerTarget = (m, args) => {
-    const numberArg = args?.find(arg => /\d/.test(arg))
-    if (numberArg) return numberArg
-
     const mentionedJid = m.mentionedJid?.[0]
     if (mentionedJid) return mentionedJid
 
+    const numberArg = args?.join(" ").trim()
+    if (numberArg && /^[+()\d.\s-]+$/.test(numberArg) && normalizeOwnerNumber(numberArg)) {
+        return numberArg
+    }
+
     if (!m.quoted) return null
 
-    return m.quoted.sender ||
-        m.quoted.key?.participant ||
+    return m.quoted.key?.participantAlt ||
         m.quoted.key?.senderPn ||
+        m.quoted.sender ||
+        m.quoted.key?.participant ||
         m.quoted.participant ||
         m.msg?.contextInfo?.participant ||
         (!m.isGroup ? m.quoted.key?.remoteJid || m.quoted.chat : null)
+}
+
+const normalizeOwnerNumber = value => {
+    const raw = String(value || "").trim()
+    if (!raw || raw.endsWith("@lid")) return null
+    if (raw.includes("@") && !raw.endsWith("@s.whatsapp.net")) return null
+
+    const localPart = raw.split("@")[0].split(":")[0]
+    const number = localPart.replace(/\D/g, "")
+    return /^\d{7,15}$/.test(number) ? number : null
 }
 
 const normalizeOwnerJid = async (target, sock, m) => {
@@ -40,7 +53,13 @@ const normalizeOwnerJid = async (target, sock, m) => {
             try {
                 const metadata = await sock.groupMetadata(m.chat)
                 const participant = metadata.participants?.find(item =>
-                    [item.lid, item.id, item.jid, item.phoneNumber].includes(value)
+                    [item.lid, item.id, item.jid, item.phoneNumber].some(candidate => {
+                        if (!candidate) return false
+                        const candidateJid = typeof sock.decodeJid === "function"
+                            ? sock.decodeJid(String(candidate)) || String(candidate)
+                            : String(candidate)
+                        return candidateJid === value
+                    })
                 )
                 candidates.push(
                     participant?.jid,
@@ -53,26 +72,16 @@ const normalizeOwnerJid = async (target, sock, m) => {
             }
         }
 
-        const phoneJid = candidates.find(candidate =>
-            typeof candidate === "string" && candidate.endsWith("@s.whatsapp.net")
-        )
-        if (phoneJid) return phoneJid
+        const phoneNumber = candidates
+            .map(normalizeOwnerNumber)
+            .find(Boolean)
+        if (phoneNumber) return `${phoneNumber}@s.whatsapp.net`
 
-        const matches = typeof sock.onWhatsApp === "function"
-            ? await sock.onWhatsApp(value).catch(() => [])
-            : []
-        return matches?.find(match =>
-            typeof match?.jid === "string" && match.jid.endsWith("@s.whatsapp.net")
-        )?.jid || null
+        return null
     }
 
-    if (value.endsWith("@s.whatsapp.net")) {
-        const number = value.split("@")[0].replace(/[^0-9]/g, "")
-        return number ? `${number}@s.whatsapp.net` : null
-    }
-
-    const number = value.replace(/[^0-9]/g, "")
-    return /^\d{7,15}$/.test(number) ? `${number}@s.whatsapp.net` : null
+    const number = normalizeOwnerNumber(value)
+    return number ? `${number}@s.whatsapp.net` : null
 }
 
 const handler = async (m, { sock, text, args, command, reply, owners, example }) => {
@@ -96,12 +105,15 @@ if (m.isBaileys) return m.reply("ngapain 😂?")
         if (!target) return reply(example(`nomor atau reply/tag pengguna`))
         const nomor = await normalizeOwnerJid(target, sock, m)
         if (!nomor) return reply("Tidak bisa mendapatkan nomor WhatsApp dari target tersebut.")
-        const ceknya = await sock.onWhatsApp(nomor)
+        const nomorBersih = normalizeOwnerNumber(nomor)
+        const ceknya = await sock.onWhatsApp(nomorBersih)
         if (!ceknya?.some(result => result?.exists)) return reply(`Masukkan nomor yang valid dan terdaftar di WhatsApp!`)
-        if (owners.includes(nomor)) return reply("Nomor sudah ada di daftar owner.")
+        if (owners.some(owner => normalizeOwnerNumber(owner) === nomorBersih)) {
+            return reply("Nomor sudah ada di daftar owner.")
+        }
         owners.push(nomor)
         fs.writeFileSync("./data/owner.json", JSON.stringify(owners))
-        return reply(`Berhasil menambahkan ${nomor} ke daftar owner.`)
+        return reply(`Berhasil menambahkan ${nomorBersih} ke daftar owner.`)
     } catch (error) {
         console.error("[OWNER] Gagal menambahkan owner:", error)
         return reply("❌ Gagal menyimpan owner baru.")
@@ -116,11 +128,12 @@ if (m.isBaileys) return m.reply("ngapain 😂?")
         if (!target) return reply(example(`nomor atau reply/tag pengguna`))
         const nomor = await normalizeOwnerJid(target, sock, m)
         if (!nomor) return reply("Tidak bisa mendapatkan nomor WhatsApp dari target tersebut.")
-        const ownerIndex = owners.indexOf(nomor)
+        const nomorBersih = normalizeOwnerNumber(nomor)
+        const ownerIndex = owners.findIndex(owner => normalizeOwnerNumber(owner) === nomorBersih)
         if (ownerIndex === -1) return reply("Nomor tidak ditemukan di daftar owner.")
         owners.splice(ownerIndex, 1)
         fs.writeFileSync("./data/owner.json", JSON.stringify(owners))
-        return reply(`Berhasil menghapus ${nomor} dari daftar owner.`)
+        return reply(`Berhasil menghapus ${nomorBersih} dari daftar owner.`)
     } catch (error) {
         console.error("[OWNER] Gagal menghapus owner:", error)
         return reply("❌ Gagal menyimpan perubahan daftar owner.")

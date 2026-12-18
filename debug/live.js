@@ -17,7 +17,7 @@ const image = await prepareWAMessageMedia(
 const video = await prepareWAMessageMedia(
   {
     video: {
-      url: 'https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.mp4'
+      url: 'https://a.top4top.io/m_3960mih0e1.mp4'
     }
   },
   {

@@ -2,6 +2,7 @@ import "../settings.js"
 import fs from "fs";
 import path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
+import { hasPamPermission, isDelegableOwnerCommand } from "./pam-permissions.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -154,6 +155,7 @@ const checkPermission = (plugin, m, Obj) => {
         isOwner, isAdmin, isBotAdmin,
         isBan
     } = Obj;
+    let hasFeaturePermission = false;
 
     if (plugin.isBan !== false && isBan) {
         react(Obj.sock, m, "⚠️");
@@ -161,8 +163,20 @@ const checkPermission = (plugin, m, Obj) => {
     }
 
     if (plugin.owner && !isOwner) {
-        m.reply(mess.owner);
-        return false;
+        try {
+            hasFeaturePermission = hasPamPermission(
+                Obj.pamSenderIds || [m.sender],
+                Obj.command
+            );
+        } catch (error) {
+            console.error("[PAM] Gagal memeriksa izin fitur:", error);
+            m.reply("❌ Izin fitur gagal diperiksa. Hubungi owner bot.");
+            return false;
+        }
+        if (!hasFeaturePermission) {
+            m.reply(mess.owner);
+            return false;
+        }
     }
 
     if (plugin.group && !m.isGroup) {
@@ -175,7 +189,7 @@ const checkPermission = (plugin, m, Obj) => {
         return false;
     }
 
-    if (plugin.admin && m.isGroup && !isAdmin && !isOwner) {
+    if (plugin.admin && m.isGroup && !isAdmin && !isOwner && !hasFeaturePermission) {
         m.reply(mess.admin);
         return false;
     }
@@ -190,27 +204,87 @@ const checkPermission = (plugin, m, Obj) => {
 
 // ─── Handle Message ───────────────────────────────────────────────────────────
 export const handleMessage = async (m, sock, commandText, Obj) => {
-    if (typeof commandText !== 'string' || commandText.length === 0) return;
-
     if (!_pluginCache) await loadPlugins();
 
-    const plugin = _pluginMap.get(commandText.toLowerCase());
+    const { usedPrefix: contextPrefix, prefix: legacyPrefix, ...restOfObj } = Obj;
+    const usedPrefix = contextPrefix ?? legacyPrefix ?? global.prefix ?? '';
+    const normalizedCommand = typeof commandText === 'string' ? commandText.toLowerCase() : '';
+    const pluginData = {
+        ...restOfObj,
+        sock,
+        conn: sock,
+        command: normalizedCommand,
+        usedPrefix,
+        prefix: usedPrefix
+    };
+
+    for (const eventPlugin of _pluginCache) {
+        if (typeof eventPlugin.onMessage !== 'function') continue;
+        if (eventPlugin.isBan !== false && pluginData.isBan) continue;
+        try {
+            const hasRestrictions = eventPlugin.owner || eventPlugin.group ||
+                eventPlugin.private || eventPlugin.admin || eventPlugin.botadmin;
+            if (hasRestrictions && !checkPermission(eventPlugin, m, pluginData)) continue;
+            const consumed = await eventPlugin.onMessage(m, pluginData);
+            if (consumed === true) return true;
+        } catch (err) {
+            console.error(`[PLUGIN] Event handler error:`, err);
+        }
+    }
+
+    if (!normalizedCommand) return false;
+
+    const plugin = _pluginMap.get(normalizedCommand);
 
     if (plugin) {
         try {
-            const { usedPrefix: contextPrefix, prefix: legacyPrefix, ...restOfObj } = Obj;
-            const usedPrefix = contextPrefix ?? legacyPrefix ?? global.prefix ?? '';
-            const pluginData = { ...restOfObj, sock, conn: sock, usedPrefix, prefix: usedPrefix };
-
+            pluginData.command = normalizedCommand;
             const allowed = checkPermission(plugin, m, pluginData);
             if (!allowed) return;
 
             await plugin(m, pluginData);
         } catch (err) {
-            console.error(`[PLUGIN] Error saat menjalankan '${commandText}':`, err);
+            console.error(`[PLUGIN] Error saat menjalankan '${normalizedCommand}':`, err);
         }
     }
 };
+
+export const handlePrivateMessage = async (m, sock, Obj) => {
+    if (!_pluginCache) await loadPlugins();
+
+    const { usedPrefix: contextPrefix, prefix: legacyPrefix, ...restOfObj } = Obj;
+    const usedPrefix = contextPrefix ?? legacyPrefix ?? global.prefix ?? '';
+    const pluginData = {
+        ...restOfObj,
+        sock,
+        conn: sock,
+        command: '',
+        usedPrefix,
+        prefix: usedPrefix
+    };
+
+    for (const eventPlugin of _pluginCache) {
+        if (eventPlugin.runInPrivateMode !== true || typeof eventPlugin.onMessage !== 'function') continue;
+        if (eventPlugin.isBan !== false && pluginData.isBan) continue;
+        try {
+            const hasRestrictions = eventPlugin.owner || eventPlugin.group ||
+                eventPlugin.private || eventPlugin.admin || eventPlugin.botadmin;
+            if (hasRestrictions && !checkPermission(eventPlugin, m, pluginData)) continue;
+            const consumed = await eventPlugin.onMessage(m, pluginData);
+            if (consumed === true) return true;
+        } catch (err) {
+            console.error(`[PLUGIN] Private event handler error:`, err);
+        }
+    }
+
+    return false;
+};
+
+export const getPamFeatureCommands = () => [...new Set(
+    [..._pluginMap.entries()]
+        .filter(([command, plugin]) => plugin.owner && isDelegableOwnerCommand(command))
+        .map(([command]) => command)
+)].sort((a, b) => a.localeCompare(b));
 
 // ─── Stats ────────────────────────────────────────────────────────────────────
 export const getPluginStats = () => {

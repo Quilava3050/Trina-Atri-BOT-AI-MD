@@ -1,48 +1,40 @@
-import axios from 'axios'
+import { downloadFacebook } from '../../control/lib/facebook.js'
 
-const handler = async (m, { sock, reply, example, args, usedPrefix, command }) => {
-
-  if (!args[0]) {
-    return reply(`Ex:\n${usedPrefix}${command} link\n\nContoh: ${usedPrefix}${command} https://www.facebook.com/share/v/1GPTVpKDiQ/`)
-  }
-
-  const url = args[0]
-
-  // Validasi simpel biar gak dimasukin link aneh-aneh
-  if (!url.includes('facebook.com') && !url.includes('fb.watch') && !url.includes('fb.gg')) {
-    return reply('❌ Link harus dari Facebook!')
-  }
-
-  reply('Wait...')
-
+const isFacebookUrl = value => {
   try {
-    const api = `${global.api.free3}/downloader/facebook?url=${encodeURIComponent(url)}`
-    const { data } = await axios.get(api)
-
-    // Cek respon API sesuai JSON lu
-    if (!data?.status || !data?.result) {
-      return reply('❌ Gagal mengambil data dari server API.')
-    }
-
-    const res = data.result
-
-    // Prioritaskan kualitas HD, kalau kosong pake SD
-    const videoUrl = res.video_hd || res.video_sd
-
-    if (!videoUrl) {
-      return reply('❌ Link video tidak ditemukan dalam respon API.')
-    }
-
-    // Bikin caption estetik dari data JSON
-    await sock.sendMessage(m.chat, { 
-      video: { url: videoUrl }
-    }, { quoted: m })
-
-  } catch (e) {
-    console.error('[FB Downloader Error]:', e.response?.data || e.message)
-    reply(`❌ Error Server/API: ${e.response?.data?.message || e.message}`)
+    const url = new URL(value)
+    const hostname = url.hostname.toLowerCase()
+    return url.protocol === 'https:' &&
+      (hostname === 'facebook.com' ||
+        hostname.endsWith('.facebook.com') ||
+        hostname === 'fb.watch' ||
+        hostname === 'fb.gg')
+  } catch {
+    return false
   }
 }
 
-handler.command = ["fbdl", "fb", "facebook"]
-export default handler;
+const handler = async (m, { sock, reply, args, usedPrefix, command }) => {
+  const url = args[0]
+  if (!url) {
+    return reply(
+      `Contoh penggunaan:\n${usedPrefix}${command} <link Facebook>\n\n` +
+      `Contoh: ${usedPrefix}${command} https://www.facebook.com/share/v/1GPTVpKDiQ/`
+    )
+  }
+
+  if (!isFacebookUrl(url)) {
+    return reply('❌ Masukkan tautan HTTPS yang valid dari Facebook.')
+  }
+
+  await reply('⏳ Mengunduh video Facebook...')
+  try {
+    await downloadFacebook(url, m, sock)
+  } catch (error) {
+    console.error('[FB Downloader] Gagal mengirim video:', error.message)
+    return reply(`❌ Gagal mengunduh video Facebook: ${error.message}`)
+  }
+}
+
+handler.command = ['fbdl', 'fb', 'facebook']
+export default handler

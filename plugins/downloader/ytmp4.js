@@ -1,5 +1,4 @@
 import axios from 'axios'
-import { getSavetubeDownload } from '../../control/savetube.js'
 
 let handler = async (m, { sock, conn, text, usedPrefix, command }) => {
   const client = sock || conn || global.sock
@@ -14,34 +13,66 @@ let handler = async (m, { sock, conn, text, usedPrefix, command }) => {
   await sock.sendMessage(m.chat, { text: '⏳ Sedang memproses dan mengunduh video...' }, { quoted: m })
 
   try {
-    const result = await getSavetubeDownload(input, 'video')
-    const videoRes = await axios.get(result.download, {
+    const apiKey = String(global.zansxart || '').trim()
+    if (!apiKey) throw new Error('API key Zansxart belum dikonfigurasi.')
+
+    const apiBase = String(global.APIs?.zansxart || 'https://api.zansxart.me').replace(/\/+$/, '')
+    const apiResponse = await axios.get(`${apiBase}/api/download/ytmp4`, {
+      params: { url: input },
+      headers: { 'X-API-Key': apiKey },
       responseType: 'arraybuffer',
-      timeout: 120000,
+      timeout: 180000,
       maxContentLength: 500 * 1024 * 1024,
       maxBodyLength: 500 * 1024 * 1024
     })
 
-    const videoBuffer = Buffer.from(videoRes.data)
-    const contentType = String(videoRes.headers['content-type'] || '').toLowerCase()
-    if (contentType.includes('application/json') || videoBuffer.toString('utf8', 0, 1) === '{') {
-      let responseBody
+    let videoBuffer = Buffer.from(apiResponse.data || [])
+    let title = 'YouTube video'
+    const apiContentType = String(apiResponse.headers?.['content-type'] || '').toLowerCase()
+
+    if (apiContentType.includes('json') || videoBuffer.toString('utf8', 0, 1) === '{') {
+      let payload
       try {
-        responseBody = JSON.parse(videoBuffer.toString('utf8'))
+        payload = JSON.parse(videoBuffer.toString('utf8'))
       } catch {
-        throw new Error('API mengembalikan respons JSON, bukan file MP4.')
+        throw new Error('API Zansxart mengembalikan JSON yang tidak valid.')
       }
 
-      throw new Error(responseBody.hint || responseBody.message || 'API mengembalikan metadata preview, bukan file MP4.')
+      const data = payload?.result || payload?.data || payload
+      title = data?.title || payload?.title || title
+      const downloadUrl = [
+        typeof data === 'string' ? data : null,
+        data?.downloadUrl,
+        data?.download_url,
+        data?.download,
+        data?.video,
+        data?.url,
+        data?.link
+      ].find(value => typeof value === 'string' && /^https:\/\//i.test(value))
+
+      if (!downloadUrl) {
+        throw new Error(payload?.message || payload?.error || 'API Zansxart tidak memberikan link video.')
+      }
+
+      const videoRes = await axios.get(downloadUrl, {
+        responseType: 'arraybuffer',
+        timeout: 180000,
+        maxContentLength: 500 * 1024 * 1024,
+        maxBodyLength: 500 * 1024 * 1024
+      })
+      videoBuffer = Buffer.from(videoRes.data || [])
     }
 
-    if (videoBuffer.length < 12 || videoBuffer.toString('ascii', 4, 8) !== 'ftyp') {
-      throw new Error('Data yang diterima bukan file MP4 yang valid. API mungkin masih mengirim preview metadata.')
+    if (
+      videoBuffer.length < 12
+      || videoBuffer.toString('ascii', 4, 8) !== 'ftyp'
+    ) {
+      throw new Error('Data yang diterima bukan file MP4 yang valid.')
     }
 
     const sizeInMB = videoBuffer.length / (1024 * 1024)
 
-    const captionText = `Judul: ${result.title}\nKualitas: ${result.quality}p\nUkuran file: ${sizeInMB.toFixed(2)} MB`
+    const captionText = `Judul: ${title}\nUkuran file: ${sizeInMB.toFixed(2)} MB`
 
     if (sizeInMB > 20) {
       await client.sendMessage(m.chat, {

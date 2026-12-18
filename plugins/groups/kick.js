@@ -21,7 +21,7 @@ const handler = async (m, { sock, text, command, reply, usedPrefix }) => {
   }
 };
 
-handler.command = ["kick", "kik", "k"];
+handler.command = ["kick", "kik", "k","dor","tendang"];
 handler.admin = true
 handler.group = true
 handler.botadmin = true

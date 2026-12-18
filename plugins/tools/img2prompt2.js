@@ -1,5 +1,5 @@
 import axios from 'axios'
-import uploadTop4top from '../../control/uploadTop4top.js'
+import uploadPutIcu from '../../control/uploadPutIcu.js'
 
 let handler = async (m, { sock, usedPrefix, command }) => {
   const apiKey = global.zansxart
@@ -20,11 +20,11 @@ let handler = async (m, { sock, usedPrefix, command }) => {
   await sock.sendMessage(m.chat, { react: { text: '🔍', key: m.key } })
 
   try {
-    // 2. Download & upload media via Top4top
+    // 2. Download & upload media
     const imgBuffer = await q.download?.()
     if (!imgBuffer) throw new Error('Gagal mengunduh gambar dari WhatsApp.')
 
-    const imageUrl = await uploadTop4top(imgBuffer)
+    const imageUrl = await uploadPutIcu(imgBuffer)
 
     // 3. Fetch data dari API Zansxart dengan Custom Header
     const endpoint = `https://api.zansxart.me/api/ai/imagetoprompt?url=${encodeURIComponent(imageUrl)}`

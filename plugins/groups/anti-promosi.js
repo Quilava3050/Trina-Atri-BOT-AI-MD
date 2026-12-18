@@ -1,4 +1,3 @@
-
 const handler = async (m, { sock, text, command, reply, usedPrefix, db }) => {
 
   const input = text?.toLowerCase();
@@ -18,7 +17,7 @@ const handler = async (m, { sock, text, command, reply, usedPrefix, db }) => {
   }
 }
 
-handler.command = ['antipromosi', 'noporn'];
+handler.command = ['antipromosi', 'nopromosi'];
 handler.owner = true
 handler.admin = true
 handler.group = true

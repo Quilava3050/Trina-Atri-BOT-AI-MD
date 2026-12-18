@@ -1,6 +1,6 @@
 const { generateWAMessageFromContent } = await import("@whiskeysockets/baileys");
 const { readFile } = await import("node:fs/promises");
-const thumbnail = await readFile("./media/Trina.jpeg");
+const thumbnail = await readFile("./media/Trina1.jpeg");
 const message = generateWAMessageFromContent(
   m.chat,
   {

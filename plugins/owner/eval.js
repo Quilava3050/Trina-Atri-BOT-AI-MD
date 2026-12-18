@@ -1,6 +1,7 @@
 
 import util from 'util';
 import { exec } from 'child_process';
+import { proto } from '@whiskeysockets/baileys';
 
 const escapeRegExp = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -70,6 +71,49 @@ const prepareEvalCode = (code) => {
     return `return (${trimmed})`;
 };
 
+const createEvalClient = (client) => new Proxy(client, {
+    get(target, property) {
+        if (property === 'message') {
+            const messageApi = target.message;
+            const send = typeof messageApi?.send === 'function'
+                ? (...args) => messageApi.send(...args)
+                : (jid, content, options = {}) => {
+                    if (typeof target.relayMessage !== 'function') {
+                        throw new Error('client.message.send tidak tersedia pada koneksi ini.');
+                    }
+                    const isMemberLabel = content?.protocolMessage?.type === 30 &&
+                        content.protocolMessage.memberLabel;
+                    const relayOptions = isMemberLabel
+                        ? {
+                            ...options,
+                            additionalNodes: options.additionalNodes || [{
+                                tag: 'meta',
+                                attrs: {
+                                    tag_reason: 'user_update',
+                                    appdata: 'member_tag'
+                                },
+                                content: undefined
+                            }]
+                        }
+                        : options;
+                    return target.relayMessage(jid, content, relayOptions);
+                };
+            return {
+                ...(messageApi && typeof messageApi === 'object' ? messageApi : {}),
+                send: async (...args) => {
+                    const result = await send(...args);
+                    return result === undefined
+                        ? { status: 'sent', jid: args[0] }
+                        : result;
+                }
+            };
+        }
+
+        const value = Reflect.get(target, property, target);
+        return typeof value === 'function' ? value.bind(target) : value;
+    }
+});
+
 let handler = async (m, pluginContext) => {
     const { sock, reply, command, text, usedPrefix } = pluginContext;
 
@@ -108,6 +152,7 @@ let handler = async (m, pluginContext) => {
                 const code = commandCode || await getRepliedCode(m);
                 if (!code) return reply(`Ex: ${prefix}eval kode yang mau di eval`);
 
+                const client = createEvalClient(pluginContext.client || sock);
                 const sendMessage = async (jid, content, options = {}) => {
                     const target = jid || m.chat;
                     const message = await sock.sendMessage(target, content, options);
@@ -146,6 +191,7 @@ let handler = async (m, pluginContext) => {
                     sock,
                     conn: pluginContext.conn || sock,
                     wa: sock,
+                    client,
                     m,
                     msg: m,
                     message: m,
@@ -175,6 +221,7 @@ let handler = async (m, pluginContext) => {
                     text: evaluationCode,
                     mess: global.mess,
                     util,
+                    proto,
                     delay: pluginContext.delay || ((ms) => new Promise(resolve => setTimeout(resolve, ms))),
                     usedPrefix: prefix,
                     prefix
@@ -190,6 +237,9 @@ let handler = async (m, pluginContext) => {
 
                 if (result !== undefined) {
                     const outputMessage = await sendEvalOutput('[EVAL RESULT]', result);
+                    console.log(`[EVAL] Result message ID: ${getMessageId(outputMessage) || 'unknown'}`);
+                } else {
+                    const outputMessage = await sendReply('[EVAL RESULT]\nKode berhasil dijalankan tanpa nilai balik (undefined).');
                     console.log(`[EVAL] Result message ID: ${getMessageId(outputMessage) || 'unknown'}`);
                 }
             } catch (err) {

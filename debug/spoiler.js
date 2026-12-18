@@ -1,6 +1,6 @@
 const { prepareWAMessageMedia, generateWAMessageFromContent } = await import("@whiskeysockets/baileys");
 const image = await prepareWAMessageMedia(
-  { image: { url: "./media/Trina.jpeg" } },
+  { image: { url: "./media/Trina1.jpeg" } },
   { upload: sock.waUploadToServer }
 );
 const message = generateWAMessageFromContent(

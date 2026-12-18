@@ -66,6 +66,7 @@ const defaultGroup = (jid) => ({
 const defaultSettings = () => ({
     prefix: '.', 
     multiprefix: 1, 
+    wrongPrefixNotify: 1,
     public: 1,
     triggerTrina: 1,
     autotyping: 0,
@@ -77,7 +78,8 @@ const defaultSettings = () => ({
     pconly: 0, 
     gconly: 0, 
     anticall: 0,
-    menuType: 4
+    menuType: 4,
+    groupAccess: ''
 });
 
 // ─── Init ─────────────────────────────────────────────────────────────────────

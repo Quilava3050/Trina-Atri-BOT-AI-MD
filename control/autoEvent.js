@@ -10,6 +10,7 @@ const swEmojis = ["😊", "👍", "🤩", "🎉", "😍", "🤔", "👀", "😳"
 
 const reactedChIds = new Set()
 const reactedSwIds = new Set() // Cache agar SW tidak direact berkali-kali
+const pendingSwReactionIds = new Set()
 const readSwIds = new Set()
 const reactedGroupMessageIds = new Set()
 const groupKeywordCooldowns = new Map()
@@ -46,6 +47,40 @@ const groupRandomEmojis = [
 const GROUP_KEYWORD_COOLDOWN_MS = 8 * 1000
 const GROUP_RANDOM_COOLDOWN_MS = 45 * 1000
 const GROUP_RANDOM_REACTION_CHANCE = 0.08
+
+function normalizeStatusJid(sock, value) {
+  if (!value) return ''
+  const jid = String(value).trim()
+  const decoded = typeof sock.decodeJid === 'function' ? sock.decodeJid(jid) || jid : jid
+  return decoded.replace(/:\d+@/, '@')
+}
+
+async function getStatusSenderJid(sock, message) {
+  const key = message.key || {}
+  const candidates = [key.senderPn, key.participantAlt, key.participant, message.participant]
+    .filter(Boolean)
+
+  for (const candidate of candidates) {
+    let senderJid = normalizeStatusJid(sock, candidate)
+    if (!senderJid) continue
+
+    if (senderJid.endsWith('@lid')) {
+      const lidMapping = sock.signalRepository?.lidMapping || sock.lidMapping
+      if (typeof lidMapping?.getPNForLID === 'function') {
+        try {
+          const phoneJid = await lidMapping.getPNForLID(senderJid)
+          if (phoneJid) senderJid = normalizeStatusJid(sock, phoneJid)
+        } catch (error) {
+          console.warn('[AUTO SW] Gagal memetakan LID pemilik status:', error?.message || error)
+        }
+      }
+    }
+
+    if (senderJid.includes('@')) return senderJid
+  }
+
+  return ''
+}
 
 function getGroupMessageText(message) {
   let content = message
@@ -124,6 +159,7 @@ async function sendGroupStickerReaction(sock, message, chatJid) {
 
 export function startAutoEvent(sock) {
   if (!sock || !sock.ev) return
+  console.log(`[AUTO SW] Listener terpasang (readsw=${Boolean(global.readsw)}, reactsw=${Boolean(global.reactsw)}).`)
 
   // Pancingan Keep-Alive khusus Newsletter
   if (!global.newsletterInterval) {
@@ -146,6 +182,18 @@ export function startAutoEvent(sock) {
         if (m.message?.reactionMessage || m.message?.protocolMessage) continue
 
         const fromJid = m.key.remoteJid || m.key.participant
+
+        if (fromJid === 'status@broadcast') {
+          console.log('[AUTO SW] Event status diterima.', {
+            type: chatUpdate.type,
+            reactsw: Boolean(global.reactsw),
+            readsw: Boolean(global.readsw),
+            hasMessageId: Boolean(m.key.id),
+            hasParticipant: Boolean(m.key.participant || m.participant),
+            hasParticipantAlt: Boolean(m.key.participantAlt),
+            hasSenderPn: Boolean(m.key.senderPn)
+          })
+        }
 
         /* ================= 0. AUTO REACT GROUP ================= */
         if (global.grupreact && fromJid?.endsWith('@g.us') && !m.key.fromMe && m.key.id && typeof sock.sendMessage === 'function' && !reactedGroupMessageIds.has(m.key.id)) {
@@ -249,38 +297,62 @@ export function startAutoEvent(sock) {
 
         /* ================= 2. AUTO READ & REACT SW ================= */
         if (fromJid === 'status@broadcast') {
-          const rawBotId = sock.user?.id || sock.user?.jid || ''
-          const botJid = rawBotId.split(':')[0] + '@s.whatsapp.net'
-          const senderJid = m.key.participant || m.participant
+          const botJid = normalizeStatusJid(sock, sock.user?.id || sock.user?.jid || '')
+          const senderJid = await getStatusSenderJid(sock, m)
 
           // Abaikan jika status dari bot sendiri atau jika dari pesan reaksi
-          if (!senderJid || senderJid === botJid) continue
+          if (!senderJid || senderJid === botJid) {
+            if (!senderJid) console.warn('[AUTO SW] Status diabaikan: JID pengirim tidak ditemukan.', {
+              hasParticipant: Boolean(m.key.participant || m.participant),
+              hasParticipantAlt: Boolean(m.key.participantAlt),
+              hasSenderPn: Boolean(m.key.senderPn)
+            })
+            continue
+          }
 
           // Read and react have independent switches and deduplication.
           const swId = m.key.id
 
-          if (global.readsw && typeof sock.readMessages === 'function' && (!swId || !readSwIds.has(swId))) {
+          if (global.readsw && typeof sock.readMessages === 'function' && swId && !readSwIds.has(swId)) {
             if (swId) {
               readSwIds.add(swId)
               setTimeout(() => readSwIds.delete(swId), 3600000)
             }
-            await sock.readMessages([m.key]).catch(() => null)
+            try {
+              await sock.readMessages([m.key])
+            } catch (error) {
+              console.error('[AUTO SW] Gagal menandai status sudah dibaca:', error?.message || error)
+            }
           }
 
-          if (global.reactsw && typeof sock.sendMessage === 'function' && (!swId || !reactedSwIds.has(swId))) {
-            if (swId) {
-              reactedSwIds.add(swId)
-              setTimeout(() => reactedSwIds.delete(swId), 3600000)
-            }
+          const reactionId = swId ? `${senderJid}:${swId}` : ''
+          if (
+            global.reactsw &&
+            typeof sock.sendMessage === 'function' &&
+            reactionId &&
+            !reactedSwIds.has(reactionId) &&
+            !pendingSwReactionIds.has(reactionId)
+          ) {
             const likeEmoji = swEmojis[Math.floor(Math.random() * swEmojis.length)]
-            await sock.sendMessage(
-              'status@broadcast',
-              { react: { text: likeEmoji, key: m.key } },
-              { statusJidList: [senderJid] }
-            ).catch(() => null)
-
-            const senderNumber = senderJid.split('@')[0]
-            console.log(`[AUTO SW] React ${likeEmoji} ke SW: ${senderNumber}`)
+            pendingSwReactionIds.add(reactionId)
+            try {
+              await sock.sendMessage(
+                'status@broadcast',
+                { react: { text: likeEmoji, key: m.key } },
+                { statusJidList: [senderJid] }
+              )
+              reactedSwIds.add(reactionId)
+              setTimeout(() => reactedSwIds.delete(reactionId), 3600000)
+              console.log(`[AUTO SW] React ${likeEmoji} berhasil dikirim ke status ${senderJid.split('@')[0]}`)
+            } catch (error) {
+              console.error('[AUTO SW] Gagal mengirim reaksi status:', {
+                statusId: swId,
+                senderJid,
+                message: error?.message || String(error)
+              })
+            } finally {
+              pendingSwReactionIds.delete(reactionId)
+            }
           }
         }
 

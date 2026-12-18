@@ -1,5 +1,6 @@
 import axios from 'axios'
-import uploadTop4top from '../../control/uploadTop4top.js'
+import uploadPutIcu from '../../control/uploadPutIcu.js'
+import { createAiStepProgress } from '../../control/ai-step-progress.js'
 
 let handler = async (m, { sock, usedPrefix, command, args, text }) => {
   const apiKey = global.btc
@@ -25,14 +26,40 @@ let handler = async (m, { sock, usedPrefix, command, args, text }) => {
 
   await sock.sendMessage(m.chat, { react: { text: '🍟', key: m.key } })
 
+  let progress = null
+  let progressDisabled = false
+  const updateProgress = async (method, ...params) => {
+    if (!progress || progressDisabled) return
+    try {
+      await progress[method](...params)
+    } catch (error) {
+      progressDisabled = true
+      console.warn('[EDITIMG] Gagal memperbarui tampilan progress:', error)
+    }
+  }
+
   try {
-    const startTime = new Date()
+    const startTime = Date.now()
+    try {
+      progress = await createAiStepProgress(sock, m.chat, m, 'Edit gambar AI', [
+        'Mengunduh gambar',
+        'Mengunggah gambar',
+        'Memulai proses AI',
+        'Menunggu hasil edit',
+        'Mengirim hasil'
+      ])
+    } catch (error) {
+      progressDisabled = true
+      console.warn('[EDITIMG] Gagal memulai tampilan progress:', error)
+    }
 
     const imgBuffer = await q.download?.()
     if (!imgBuffer) throw new Error('Gagal mengunduh gambar dari WhatsApp.')
 
-    const imageUrl = await uploadTop4top(imgBuffer, mime)
+    await updateProgress('update', 1)
+    const imageUrl = await uploadPutIcu(imgBuffer, { mimeType: mime })
 
+    await updateProgress('update', 2)
     const { data: submitData } = await axios.post("https://api.botcahx.eu.org/api/maker/imgedit", {
       text: promptText,
       url: imageUrl,
@@ -46,26 +73,39 @@ let handler = async (m, { sock, usedPrefix, command, args, text }) => {
     const jobId = submitData.jobId
     const jobType = submitData.type || 'imgedit'
 
-    const resultBuffer = await pollJobResult(jobType, jobId, { isJsonResult: true })
+    await updateProgress('update', 3)
+    let lastProgressUpdate = 0
+    const resultBuffer = await pollJobResult(jobType, jobId, {
+      isJsonResult: true,
+      onPending: async elapsedMs => {
+        if (elapsedMs - lastProgressUpdate < 15000) return
+        lastProgressUpdate = elapsedMs
+        await updateProgress('update', 3, `Menunggu hasil (${Math.floor(elapsedMs / 1000)} dtk)`)
+      },
+      onResultDownload: () => updateProgress('update', 4)
+    })
 
-    const processTime = new Date() - startTime
+    const processTime = Date.now() - startTime
 
+    await updateProgress('update', 4)
     await sock.sendMessage(m.chat, {
       image: resultBuffer,
       caption: `🍟 *Fetching*: ${processTime} ms\n📋 *Prompt*: ${promptText}`
     }, { quoted: m })
 
+    await updateProgress('complete')
     await sock.sendMessage(m.chat, { react: { text: '✅', key: m.key } })
 
   } catch (e) {
     console.error(e)
+    await updateProgress('fail')
     await sock.sendMessage(m.chat, { react: { text: '❌', key: m.key } })
     
     let errMsg = e.message || e
     if (typeof e === 'string') errMsg = e
     
-    sock.sendMessage(m.chat, { 
-      text: `❌ *[ ! ] Identifikasi Gagal:*\n${errMsg}` 
+    await sock.sendMessage(m.chat, {
+      text: `❌ *[ ! ] Identifikasi Gagal:*\n${errMsg}`
     }, { quoted: m })
   }
 }
@@ -106,6 +146,7 @@ async function pollJobResult(type, jobId, opts = {}) {
       }
 
       if (data.status === 'pending') {
+        await opts.onPending?.(Date.now() - startedAt)
         await new Promise(r => setTimeout(r, intervalMs))
         continue
       }
@@ -118,6 +159,7 @@ async function pollJobResult(type, jobId, opts = {}) {
 
       if (isJsonResult) {
         if (resultUrl) {
+          await opts.onResultDownload?.()
           const imgRes = await axios.get(resultUrl, { responseType: 'arraybuffer' })
           return Buffer.from(imgRes.data)
         }

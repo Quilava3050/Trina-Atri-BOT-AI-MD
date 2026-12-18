@@ -1,5 +1,5 @@
 import axios from 'axios'
-import { getSavetubeDownload } from '../../control/savetube.js'
+import { downloadYoutubeAudio, resolveYoutubeVideo } from '../../control/youtube-audio.js'
 
 function sanitizeFilename(name = 'audio') {
   return name.replace(/[\\/:*?"<>|]+/g, '').slice(0, 100)
@@ -52,21 +52,25 @@ let handler = async (m, { sock, text, command, usedPrefix }) => {
   })
 
   try {
-    const result = await getSavetubeDownload(text, 'audio')
+    const video = await resolveYoutubeVideo(text)
+    const result = await downloadYoutubeAudio(video)
+    const audioBuffer = result.buffer
 
-    const fileName = `${sanitizeFilename(result.title)}.mp3`
-    const isLong = result.duration >= 30 * 60
+    const title = result.title || video.title || 'YouTube audio'
+    const duration = Number(result.duration || video.seconds || 0)
+    const fileName = `${sanitizeFilename(title)}.mp3`
+    const isLong = duration >= 30 * 60
 
     const infoText = `乂 *YT-MP3*
 
-⭔ *Title* : ${result.title}
-⭔ *Duration* : ${formatDuration(result.duration)}
+⭔ *Title* : ${title}
+⭔ *Duration* : ${formatDuration(duration)}
 ⭔ *Format* : ${isLong ? '📄 Dokumen (>30 menit)' : '🎵 Audio MP3'}
-⭔ *URL* : ${result.source}
+⭔ *URL* : ${result.source || video.url}
 
 ${global.wm || ''}`.trim()
 
-    const thumbBuffer = await getThumbBuffer(result.thumbnail)
+    const thumbBuffer = await getThumbBuffer(result.thumbnail || video.thumbnail)
 
     // Kirim pesan teks preview tanpa externalAdReply via relayMessage
     await sock.relayMessage(
@@ -74,9 +78,9 @@ ${global.wm || ''}`.trim()
       {
         extendedTextMessage: {
           text: infoText,
-          matchedText: result.source,
+          matchedText: result.source || video.url,
           description: global.wm || '© bot',
-          title: result.title,
+          title,
           previewType: 'NONE',
           jpegThumbnail: thumbBuffer
         }
@@ -89,7 +93,7 @@ ${global.wm || ''}`.trim()
       await sock.sendMessage(
         m.chat,
         {
-          document: { url: result.download },
+          document: audioBuffer,
           mimetype: 'audio/mpeg',
           fileName
         },
@@ -99,7 +103,7 @@ ${global.wm || ''}`.trim()
       await sock.sendMessage(
         m.chat,
         {
-          audio: { url: result.download },
+          audio: audioBuffer,
           mimetype: 'audio/mpeg',
           fileName
         },

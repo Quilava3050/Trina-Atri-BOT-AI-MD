@@ -55,16 +55,22 @@ export default (sock, msg) => {
 
     if (quoted) {
       let quotedType = getContentType(quoted);
-      msg.quoted = quoted[quotedType];
+      let quotedContent = quoted[quotedType];
       if (quotedType === "productMessage") {
-        quotedType = getContentType(msg.quoted);
-        msg.quoted = msg.quoted[quotedType];
+        quotedType = getContentType(quotedContent);
+        quotedContent = quotedContent[quotedType];
       }
+      msg.quoted = quotedContent && typeof quotedContent === "object"
+        ? { ...quotedContent }
+        : quotedContent;
       if (typeof msg.quoted === "string") msg.quoted = { text: msg.quoted };
 
       msg.quoted.key = {
         remoteJid: msg.msg.contextInfo.remoteJid || msg.from,
         participant: jidNormalizedUser(msg.msg.contextInfo.participant),
+        participantAlt: msg.msg.contextInfo.participantAlt
+          ? jidNormalizedUser(msg.msg.contextInfo.participantAlt)
+          : undefined,
         fromMe: areJidsSameUser(jidNormalizedUser(msg.msg.contextInfo.participant), jidNormalizedUser(sock.user.id)),
         id: msg.msg.contextInfo.stanzaId
       };

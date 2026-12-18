@@ -1,4 +1,4 @@
-import uploadImage from '../../control/uploadTop4top.js';
+import uploadPutIcu from '../../control/uploadPutIcu.js';
 import axios from 'axios';
 
 const pollJobResult = async (type, jobId) => {
@@ -60,7 +60,7 @@ const handler = async (m, { sock, usedPrefix, command, reply }) => {
       throw new Error('Gambar gagal diunduh.');
     }
 
-    const imageUrl = await uploadImage(image);
+    const imageUrl = await uploadPutIcu(image);
     if (!imageUrl) throw new Error('Gagal upload gambar untuk diproses.');
 
     const { data } = await axios.get(

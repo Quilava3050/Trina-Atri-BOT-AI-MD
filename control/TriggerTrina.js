@@ -7,9 +7,8 @@ import os from "os";
 import { execFile } from "child_process";
 import { promisify } from "util";
 import { builtinModules, createRequire } from "module";
-import { UploadFileUgu } from "../control/ugUploade.js";
+import uploadPutIcu from "./uploadPutIcu.js";
 import { getCharacter } from "./characterconfig.js";
-import { AIRich } from "./MessageBuilderV4.7.js";
 import { getPluginStats } from "./plugins.js";
 import "../settings.js";
 
@@ -317,23 +316,13 @@ const inspectDependencies = () => {
    ];
 };
 
-const inspectLogs = () => {
-   const logs = [];
-   walkProjectFiles(PROJECT_ROOT, { scanned: 0 }, file => {
-      if (logs.length >= 20 || !/\.log$|(^|[\\/])logs([\\/]|$)/i.test(file)) return;
-      try {
-         const stats = fs.statSync(file);
-         if (!stats.isFile() || stats.size > 2 * 1024 * 1024) return;
-         const lines = fs.readFileSync(file, "utf8").split(/\r?\n/).filter(Boolean).slice(-5);
-         logs.push(`${relativeProjectPath(file).replace(/\\/g, "/")} (${formatBytes(stats.size)})\n${maskSensitiveText(lines.join("\n"))}`);
-      } catch { /* File may change while the bot is running. */ }
-   });
-   return logs.length ? logs.join("\n\n") : "Tidak ada file log yang dapat dibaca.";
-};
-
 const maskSensitiveText = text => String(text)
    .replace(/(["']?(?:token|apikey|api_key|password|passwd|secret|authorization)["']?\s*[:=]\s*["']?)[^"',\s}]+/gi, "$1***")
    .replace(/\b\d{8,16}:[A-Za-z0-9_-]{20,}\b/g, "***");
+
+const isApiFallbackReply = reply =>
+   typeof reply === "string" &&
+   /^maaf[, ]+saya tidak dapat menjawab saat ini[.!]*$/i.test(reply.trim());
 
 const inspectMedia = async file => {
    const stats = fs.statSync(file);
@@ -420,12 +409,12 @@ const parseFileRequest = body => {
    const cleaned = body
       .replace(/\b(trina|atri|kalian|klian)\b/gi, " ")
       .replace(/\b(please|tolong|dong|ya|saja|aja)\b/gi, " ")
-      .replace(/\b(ambilkan|ambil|kirimkan|kirim|download|unduh|baca|lihat|cek|chek|tampilkan|tunjukkan)\b/gi, " ")
-      .replace(/\b(hapus|delete|buang)\b/gi, " ")
+      .replace(/\b(grap|list)\b/gi, " ")
+      .replace(/\bhapus\b/gi, " ")
       .replace(/\b(isi|file|berkas|folder|direktori|directory)\b/gi, " ")
       .replace(/\s+/g, " ")
       .trim();
-   const isDelete = /\b(hapus|delete|buang)\b/i.test(body);
+   const isDelete = /^hapus\b/i.test(body.trim());
    const isFolder = /\b(folder|direktori|directory)\b/i.test(body);
    const query = isLs ? isLs[1].trim() : cleaned;
    let isExistingFolder = false;
@@ -446,33 +435,43 @@ const parseFileRequest = body => {
 
 const fileOperationKey = m => `${m.chat}:${m.sender || m.key?.participant || ""}`;
 
-const createFileRich = async (sock, chat, quoted, character, text, id = "file") => {
-   const name = character === "atri" ? "Atri" : "Trina";
-   const rich = new AIRich(sock)
-      .setTitle(`${name} File Assistant`)
-      .addText(text, { id });
-   const sent = await rich.send(chat, { quoted });
-   return { rich, messageId: sent.key.id };
+const createPlainProgress = async (sock, chat, quoted, text) => {
+   const sent = await sock.sendMessage(chat, { text }, { quoted });
+   return { sock, chat, quoted, messageKey: sent.key };
 };
 
-const requestFileConversation = async (character, requestText, resultText) => {
-   const isAtri = character === "atri";
-   const prompt = isAtri ? ATRI_PERSONALITY : TRINA_PERSONALITY;
-   const response = await axios.get("https://api.zansxart.me/api/ai/onah", {
-      params: {
-         apikey: global.zansxart,
-         q: `Beri satu kalimat pendek dan natural sebelum hasil operasi file berikut. Jangan menjelaskan proses teknis, jangan memakai markdown code block, dan jangan mengaku sebagai sistem. Permintaan owner: ${requestText}\nHasil operasi: ${resultText}`,
-         name: isAtri ? "Atri" : "Trina",
-         personality: prompt,
-         owner: global.ownerName || "Owner",
-         sessionId: `file_${character}_${Date.now()}`,
-         isSticker: "false",
-         audio: "false",
-         audioChance: "0"
-      },
-      timeout: 25000
-   });
-   return String(response.data?.result?.reply || "").trim();
+const updatePlainProgress = async (state, text) => {
+   try {
+      const edited = await state.sock.sendMessage(state.chat, {
+         text,
+         edit: state.messageKey
+      });
+      if (edited?.key) {
+         state.messageKey = edited.key;
+         state.onMessageKeyChange?.(state.messageKey);
+      }
+   } catch (error) {
+      console.warn("[TRIGGERTRINA] Edit pesan tidak tersedia, mengirim balasan baru:", error.message);
+      const sent = await state.sock.sendMessage(
+         state.chat,
+         { text },
+         { quoted: state.quoted }
+      );
+      state.messageKey = sent.key;
+      state.onMessageKeyChange?.(state.messageKey);
+   }
+   return state;
+};
+
+const formatPlainResult = (text, code, language) => {
+   if (code === undefined) return text;
+   const codeText = String(code);
+   const longestFence = Math.max(
+      2,
+      ...[...codeText.matchAll(/`{3,}/g)].map(match => match[0].length)
+   );
+   const fence = "`".repeat(longestFence + 1);
+   return `${text}\n\n${fence}${language}\n${codeText}\n${fence}`;
 };
 
 const requestFileExplanation = async (character, filePath, content, metadata) => {
@@ -555,32 +554,27 @@ const transcribeVoiceCommand = async message => {
    }
 };
 
-const finishFileRich = async (state, text, code, language = "text") => {
-   state.rich.delete(state.currentId);
-   const naturalText = state.naturalText ? `${state.naturalText}\n\n` : "";
-   if (code !== undefined) {
-      state.rich.addText(`${naturalText}${text}`, { id: "file-info" });
-      state.rich.addCode(language, code, { id: "file-code" });
-   } else {
-      state.rich.addText(`${naturalText}${text}`, { id: "file-result" });
-   }
-   await state.rich.sendEdit(state.chat, state.messageId);
+const finishFileMessage = async (state, text, code, language = "text") => {
+   await updatePlainProgress(state, formatPlainResult(text, code, language));
 };
 
 const sendDeveloperResult = async (m, sock, character, title, text, code, language = "text") => {
-   const state = await createFileRich(sock, m.chat, m, character, `${character === "atri" ? "Atri" : "Trina"} sedang memeriksa project...`, "thinking");
-   state.chat = m.chat;
-   state.currentId = "thinking";
+   const state = await createPlainProgress(
+      sock,
+      m.chat,
+      m,
+      `${character === "atri" ? "Atri" : "Trina"} sedang memeriksa project...`
+   );
    if (code !== undefined) {
-      await finishFileRich(state, `${title}\n\n${text}`, code, language);
+      await finishFileMessage(state, `${title}\n\n${text}`, code, language);
    } else {
-      await finishFileRich(state, `${title}\n\n${text}`);
+      await finishFileMessage(state, `${title}\n\n${text}`);
    }
 };
 
 const handleDeveloperAssistant = async (m, sock, character, body) => {
    const lower = body.toLowerCase().trim();
-   if (/^(?:bantuan developer|help developer|help dev|help deve|developer help|dev help|daftar bantuan developer)$/i.test(lower)) {
+   if (/^(?:help|bantuan|bantuan developer|help developer|help dev|help deve|developer help|dev help|daftar bantuan developer)$/i.test(lower)) {
       await sendDeveloperResult(m, sock, character, "Bantuan Developer Assistant", DEVELOPER_HELP);
       return true;
    }
@@ -615,11 +609,6 @@ const handleDeveloperAssistant = async (m, sock, character, body) => {
       return true;
    }
 
-   if (/^(?:cek log|cek logs|ringkas error|ringkasan error)$/i.test(lower)) {
-      await sendDeveloperResult(m, sock, character, "Ringkasan log", inspectLogs());
-      return true;
-   }
-
    if (/^(?:cek semua plugin|cek plugin|plugin error|cek syntax plugins)$/i.test(lower)) {
       const checks = await inspectPlugins();
       const summary = `Total: ${checks.total}\nValid: ${checks.valid}\nError syntax: ${checks.invalid}`;
@@ -630,7 +619,7 @@ const handleDeveloperAssistant = async (m, sock, character, body) => {
       return true;
    }
 
-   const searchMatch = body.match(/^(?:cari|search|grep)\s+(?:(?:fungsi|kata|teks|source)\s+)?(.+)$/i);
+   const searchMatch = body.match(/^(?:cari|find|search|grep)\s+(?:(?:fungsi|kata|teks|source)\s+)?(.+)$/i);
    if (searchMatch && !/\b(file|folder|direktori)\b/i.test(searchMatch[1])) {
       const results = searchSource(searchMatch[1]);
       const text = results.length
@@ -687,7 +676,7 @@ const handleDeveloperAssistant = async (m, sock, character, body) => {
       return true;
    }
 
-   const batchMatch = body.match(/^(?:kirim|ambil)\s+(?:semua\s+file\s+yang\s+berhubungan\s+dengan|file terkait)\s+(.+)$/i);
+   const batchMatch = body.match(/^grap\s+(?:semua\s+file\s+yang\s+berhubungan\s+dengan|file terkait)\s+(.+)$/i);
    if (batchMatch) {
       const results = searchSource(batchMatch[1]);
       const unique = [...new Map(results.map(item => [item.relative, item])).values()].slice(0, 10);
@@ -735,12 +724,12 @@ const sendSelectedFile = async (sock, chat, quoted, state, item) => {
    const mime = getMimeType(extension);
 
    if (stats.size > 25 * 1024 * 1024) {
-      await finishFileRich(state, `File \`${item.relative}\` terlalu besar untuk dikirim (${formatBytes(stats.size)}).`);
+      await finishFileMessage(state, `File \`${item.relative}\` terlalu besar untuk dikirim (${formatBytes(stats.size)}).`);
       return;
    }
 
    if (AUDIO_EXTENSIONS.has(extension)) {
-      await finishFileRich(state, `Audio ditemukan: \`${item.relative}\`\nUkuran: ${formatBytes(stats.size)}\n\nMengirim audio...`);
+      await finishFileMessage(state, `Audio ditemukan: \`${item.relative}\`\nUkuran: ${formatBytes(stats.size)}\n\nMengirim audio...`);
       await sock.sendMessage(chat, {
          audio: fs.readFileSync(item.file),
          mimetype: mime,
@@ -750,7 +739,7 @@ const sendSelectedFile = async (sock, chat, quoted, state, item) => {
    }
 
    if (IMAGE_EXTENSIONS.has(extension)) {
-      await finishFileRich(state, `Gambar ditemukan: \`${item.relative}\`\nUkuran: ${formatBytes(stats.size)}\n\nMengirim gambar...`);
+      await finishFileMessage(state, `Gambar ditemukan: \`${item.relative}\`\nUkuran: ${formatBytes(stats.size)}\n\nMengirim gambar...`);
       await sock.sendMessage(chat, {
          image: fs.readFileSync(item.file),
          mimetype: mime,
@@ -761,8 +750,8 @@ const sendSelectedFile = async (sock, chat, quoted, state, item) => {
 
    if (TEXT_EXTENSIONS.has(extension)) {
       const content = fs.readFileSync(item.file, "utf8");
-      if (content.length <= 120000) {
-         await finishFileRich(
+      if (content.length <= 30000) {
+         await finishFileMessage(
             state,
             `File: \`${item.relative}\`\nUkuran: ${formatBytes(stats.size)}`,
             content,
@@ -772,7 +761,7 @@ const sendSelectedFile = async (sock, chat, quoted, state, item) => {
       }
    }
 
-   await finishFileRich(state, `File ditemukan: \`${item.relative}\`\nUkuran: ${formatBytes(stats.size)}\n\nMengirim file asli...`);
+   await finishFileMessage(state, `File ditemukan: \`${item.relative}\`\nUkuran: ${formatBytes(stats.size)}\n\nMengirim file asli...`);
    await sock.sendMessage(chat, {
       document: fs.readFileSync(item.file),
       fileName: name,
@@ -784,16 +773,12 @@ const handleFileAssistant = async (m, sock, character, request, body) => {
    const key = fileOperationKey(m);
    const pending = fileOperationMap.get(key);
    const activePending = pending && pending.expiresAt >= Date.now() ? pending : null;
-   const state = await createFileRich(
+   const state = await createPlainProgress(
       sock,
       m.chat,
       m,
-      character,
-      `${character === "atri" ? "Atri" : "Trina"} sedang memeriksa file...`,
-      "thinking"
+      `${character === "atri" ? "Atri" : "Trina"} sedang memeriksa file...`
    );
-   state.chat = m.chat;
-   state.currentId = "thinking";
 
    if (pending && !activePending) {
       fileOperationMap.delete(key);
@@ -802,24 +787,12 @@ const handleFileAssistant = async (m, sock, character, request, body) => {
    if (activePending?.type === "delete" && /^(yes|ya|y|no|tidak|n)$/i.test(body)) {
       fileOperationMap.delete(key);
       if (!/^(yes|ya|y)$/i.test(body.trim())) {
-         await finishFileRich(state, "Penghapusan dibatalkan.");
+         await finishFileMessage(state, "Penghapusan dibatalkan.");
          return true;
       }
       fs.unlinkSync(activePending.file);
-      await finishFileRich(state, `File berhasil dihapus:\n\`${activePending.relative}\``);
+      await finishFileMessage(state, `File berhasil dihapus:\n\`${activePending.relative}\``);
       return true;
-   }
-
-   if (!request.isDelete) {
-      try {
-         state.naturalText = await requestFileConversation(
-            character,
-            body,
-            request.isListFolder ? `Daftar isi ${request.query || "folder project"}` : `Permintaan file ${request.query}`
-         );
-      } catch (error) {
-         console.error("Gagal membuat percakapan file Trina/Atri:", error.response?.data || error.message);
-      }
    }
 
    if (activePending?.type === "selection") {
@@ -838,7 +811,7 @@ const handleFileAssistant = async (m, sock, character, request, body) => {
                relative: selected.relative,
                expiresAt: Date.now() + FILE_OPERATION_TTL
             });
-            await finishFileRich(state, `Konfirmasi penghapusan:\n\nFile: \`${selected.relative}\`\nUkuran: ${formatBytes(fs.statSync(selected.file).size)}\n\nBalas **yes** untuk menghapus atau **no** untuk membatalkan.`);
+            await finishFileMessage(state, `Konfirmasi penghapusan:\n\nFile: \`${selected.relative}\`\nUkuran: ${formatBytes(fs.statSync(selected.file).size)}\n\nBalas **yes** untuk menghapus atau **no** untuk membatalkan.`);
             return true;
          }
          await sendSelectedFile(sock, m.chat, m, state, selected);
@@ -867,12 +840,15 @@ const handleFileAssistant = async (m, sock, character, request, body) => {
             expiresAt: Date.now() + FILE_OPERATION_TTL
          });
       }
-      await finishFileRich(state, `Isi folder \`${relativeProjectPath(folder.target)}\`:\n\n${folder.text}\n\nBalas dengan nama atau nomor file jika ingin melihat isinya.`);
+      await finishFileMessage(state, `Isi folder \`${relativeProjectPath(folder.target)}\`:\n\n${folder.text}\n\nBalas dengan nama atau nomor file jika ingin melihat isinya.`);
       return true;
    }
 
    if (!candidates.length) {
-      await finishFileRich(state, `File atau folder \`${request.query}\` tidak ditemukan.`);
+      await finishFileMessage(
+         state,
+         `File \`${request.query}\` tidak ditemukan. Periksa kembali nama atau path file, lalu coba \`/grap <nama-file>\`.`
+      );
       return true;
    }
 
@@ -885,7 +861,7 @@ const handleFileAssistant = async (m, sock, character, request, body) => {
          relative: request.query,
          expiresAt: Date.now() + FILE_OPERATION_TTL
       });
-      await finishFileRich(state, `Aku menemukan beberapa hasil untuk \`${request.query}\`:\n\n${choices}\n\nBalas dengan nomor file yang ingin dipilih.`);
+      await finishFileMessage(state, `Aku menemukan beberapa hasil untuk \`${request.query}\`:\n\n${choices}\n\nBalas dengan nomor file yang ingin dipilih.`);
       return true;
    }
 
@@ -897,7 +873,7 @@ const handleFileAssistant = async (m, sock, character, request, body) => {
          relative: item.relative,
          expiresAt: Date.now() + FILE_OPERATION_TTL
       });
-      await finishFileRich(state, `Konfirmasi penghapusan:\n\nFile: \`${item.relative}\`\nUkuran: ${formatBytes(fs.statSync(item.file).size)}\n\nBalas **yes** untuk menghapus atau **no** untuk membatalkan.`);
+      await finishFileMessage(state, `Konfirmasi penghapusan:\n\nFile: \`${item.relative}\`\nUkuran: ${formatBytes(fs.statSync(item.file).size)}\n\nBalas **yes** untuk menghapus atau **no** untuk membatalkan.`);
       return true;
    }
 
@@ -1054,27 +1030,33 @@ const DEVELOPER_HELP = [
    "Bantuan Developer Assistant",
    "",
    "Status dan konteks:",
-   "• cmd status bot",
-   "• cmd status percakapan",
+   "• /status bot",
+   "• /status percakapan",
    "",
    "Navigasi dan pencarian:",
-   "• cmd tree [folder]",
-   "• cmd cari [kata/fungsi]",
-   "• cmd analisis [file]",
-   "• cmd info file [nama file]",
+   "• /tree [folder]",
+   "• /cari [kata/fungsi] atau /find [kata/fungsi]",
+   "• /analisis [file]",
+   "• /info file [nama file]",
    "",
    "Pemeriksaan project:",
-   "• cmd cek config",
-   "• cmd cek dependency",
-   "• cmd import rusak",
-   "• cmd cek logs",
-   "• cmd diagnosis plugin [nama plugin]",
+   "• /cek config",
+   "• /cek dependency",
+   "• /import rusak",
+   "• /cek plugin",
    "",
-   "File terkait:",
-   "• cmd kirim semua file yang berhubungan dengan [kata]",
+   "Edit gambar:",
+   "• /edit <instruksi> (reply gambar)",
+   "",
+   "Operasi file:",
+   "• /ls [folder]",
+   "• /grap [file]",
+   "• /hapus [file]",
+   "• /grap file terkait [kata]",
    "",
    "Percakapan:",
-   "• cmd hapus percakapan",
+   "• /reset",
+   "• /help",
    "",
    "Semua fitur developer hanya dapat digunakan oleh owner dan tidak membaca Auth/node_modules."
 ].join("\n");
@@ -1101,14 +1083,9 @@ const getReplyCharacter = (m) => {
    return null;
 };
 
-const USER_RESPONSES = [
-   "Hai, Trina aktif kok! Ketik .menu untuk melihat fitur yang tersedia ya.",
-   "Trina siap bantu! Ketik .menu dulu ya.",
-   "Iya? Ada yang bisa dibantu? Ketik .menu untuk bantuan.",
-   "Trina di sini. Gunakan perintah .menu untuk melihat daftar fitur."
-];
-
 export async function handleTriggerTrina(m, sock, isOwner = false) {
+   let voiceProgress = null;
+   const responseProgressMessages = new Map();
    try {
       if (!m) return false;
      if (
@@ -1145,31 +1122,24 @@ const targetMessage = m.quoted ? m.quoted : m;
          ""
       ).trim();
 
-let voiceProgress = null;
 const audioMime = String((targetMessage.msg || targetMessage.message?.audioMessage || targetMessage).mimetype || mime);
 const isAudio = mtype === "audioMessage" || /audio\//i.test(audioMime);
 const isVoiceConversation = isAudio && checkIsOwner;
 if (isAudio) {
    if (!checkIsOwner) return false;
    try {
-      const progressRich = new AIRich(sock)
-         .setTitle("Trina AI")
-         .addText("🎙️ Trina sedang mendengarkan...", { id: "voice-status" });
-      const progressMessage = await progressRich.send(m.chat, { quoted: m });
-      voiceProgress = {
-         rich: progressRich,
-         messageId: progressMessage.key.id
-      };
+      voiceProgress = await createPlainProgress(
+         sock,
+         m.chat,
+         m,
+         "🎙️ Trina sedang mendengarkan..."
+      );
       body = await transcribeVoiceCommand(targetMessage);
-      voiceProgress.rich.delete("voice-status");
-      voiceProgress.rich.addText("💭 Trina sedang menyiapkan jawaban...", { id: "voice-thinking" });
-      await voiceProgress.rich.sendEdit(m.chat, voiceProgress.messageId);
+      await updatePlainProgress(voiceProgress, "💭 Trina sedang menyiapkan jawaban...");
    } catch (error) {
       console.error("[TRINA VOICE] Gagal transkripsi:", error);
       if (voiceProgress) {
-         voiceProgress.rich.delete("voice-status");
-         voiceProgress.rich.addText(`Gagal memproses voice: ${error.message}`, { id: "voice-error" });
-         await voiceProgress.rich.sendEdit(m.chat, voiceProgress.messageId);
+         await updatePlainProgress(voiceProgress, `Gagal memproses voice: ${error.message}`);
       } else {
          await sock.sendMessage(m.chat, { text: `Gagal memproses voice: ${error.message}` }, { quoted: m });
       }
@@ -1185,8 +1155,6 @@ const allowedKeywords = ["trina", "atri", "p", "kalian", "klian"];
 const isMentionOrKeyword = words.some(word => allowedKeywords.includes(word));
 
 const hasGambarKeyword = words.includes("gambar");
-const isSingingRequest = checkIsOwner && words.includes("nyanyi");
-
       const botIds = [
          sock.user?.id,
          sock.user?.jid,
@@ -1225,28 +1193,32 @@ const isSingingRequest = checkIsOwner && words.includes("nyanyi");
       else if (replyCharacter) lastCharacterMap.set(m.chat, replyCharacter);
 
       // ===================================================
-      // KONDISI 1: ATURAN USER BIASA (NON-OWNER)
-      // ===================================================
-      if (!checkIsOwner) {
-         if (isMentionOrKeyword) {
-            const randomReply = USER_RESPONSES[Math.floor(Math.random() * USER_RESPONSES.length)];
-            await sock.sendMessage(m.chat, { text: randomReply }, { quoted: m });
-            return true;
-         }
-         return false;
-      }
+// KONDISI 1: ATURAN USER BIASA (NON-OWNER)
+// ===================================================
+if (!checkIsOwner) {
+return false;
+}
 
-const fileRequestPattern = /\b(ambil|kirim|download|unduh|baca|lihat|cek|check|tampilkan|tunjukkan|hapus|delete|buang|list)\b\s+[\w./\\-]+(?:\s+[\w./\\-]+)*\s*$/i;
+const fileRequestPattern = /\b(ambilkan|ambil|grap|unduh|baca|lihat|cek|check|tampilkan|tunjukkan|hapus|hapuskan|delete|buang|list)\b\s+[\w./\\-]+(?:\s+[\w./\\-]+)*\s*$/i;
 const isLsRequest = /^\s*(?:ls|dir)\b/i.test(body);
 const pendingFileOperation = fileOperationMap.get(fileOperationKey(m));
 const isFileConfirmation = pendingFileOperation &&
 /^(yes|ya|y|no|tidak|n|\d+)$/i.test(body.trim());
-const commandMatch = body.match(/^cmd\s+(.+)$/i);
+const commandMatch = body.match(/^\/(.+)$/i);
 const developerBody = commandMatch ? commandMatch[1].trim() : "";
+const plainCommandBody = body.replace(/^(?:(?:trina|atri)[,!:]?\s*)/i, "").trim();
+const isPlainSearchRequest = !commandMatch && /^(?:cari|find|search|grep)\s+\S/i.test(plainCommandBody);
+const isPlainFileRequest = !commandMatch && (
+   fileRequestPattern.test(body) ||
+   isLsRequest ||
+   /^(?:ambilkan|ambil|grap|unduh|baca|lihat|cek|check|tampilkan|tunjukkan|hapus|hapuskan|delete|buang|list|ls|dir)\b/i.test(plainCommandBody)
+);
 const isDeleteFileRequest = Boolean(commandMatch) &&
-   /^(?:hapus|hapuskan|delete|buang)\s+[\w./\\-]+(?:\s+[\w./\\-]+)*\s*$/i.test(developerBody);
-const isFileRequest = fileRequestPattern.test(body) || isLsRequest || isFileConfirmation;
-const isConversationClearRequest = commandMatch && /^(?:hapus|hapuskan|bersihkan|reset|clear)\s+(?:riwayat\s+)?(?:percakapan|conversation|chat)\s*$/i.test(developerBody);
+   /^hapus\s+[\w./\\-]+(?:\s+[\w./\\-]+)*\s*$/i.test(developerBody);
+const isSlashFileRequest = Boolean(commandMatch) &&
+   /^(?:grap|hapus|list|ls|dir)\b/i.test(developerBody);
+const isEditImageCommand = Boolean(commandMatch) && /^edit(?:\s|$)/i.test(developerBody);
+const isConversationClearRequest = commandMatch && /^reset$/i.test(developerBody);
 if (isConversationClearRequest) {
    const removedTurns = clearConversation(m.chat);
    fileOperationMap.delete(fileOperationKey(m));
@@ -1257,12 +1229,25 @@ if (isConversationClearRequest) {
    }, { quoted: m });
    return true;
 }
+if (isPlainFileRequest || isPlainSearchRequest) return false;
 const isDeveloperRequest = Boolean(commandMatch);
 if (isDeveloperRequest) {
+   if (isEditImageCommand) {
+      const prompt = developerBody.replace(/^edit\b/i, "").trim();
+      const { default: editImageHandler } = await import("../plugins/maker/editimg.js");
+      return await editImageHandler(
+         m,
+         {
+            sock,
+            usedPrefix: "/",
+            command: "edit",
+            args: prompt ? prompt.split(/\s+/) : [],
+            text: prompt
+         }
+      );
+   }
    if (voiceProgress) {
-      voiceProgress.rich.delete("voice-thinking");
-      voiceProgress.rich.addText("⚙️ Menjalankan command...", { id: "voice-command" });
-      await voiceProgress.rich.sendEdit(m.chat, voiceProgress.messageId);
+      await updatePlainProgress(voiceProgress, "⚙️ Menjalankan command...");
    }
    const handled = await handleDeveloperAssistant(
       { ...m, body },
@@ -1271,7 +1256,7 @@ if (isDeveloperRequest) {
       developerBody
    );
    if (handled) return true;
-   if (isDeleteFileRequest) {
+   if (isDeleteFileRequest || isSlashFileRequest) {
       const fileRequest = parseFileRequest(developerBody);
       if (fileRequest) {
          const character = explicitCharacter || lastCharacterMap.get(m.chat) || "trina";
@@ -1285,13 +1270,12 @@ if (isDeveloperRequest) {
       }
    }
    await sock.sendMessage(m.chat, {
-      text: `Command developer tidak dikenali: \`${developerBody}\`\nKetik \`cmd bantuan developer\` untuk melihat daftar command.`
+      text: `Command developer tidak dikenali: \`/${developerBody}\`\nKetik \`/help\` untuk melihat daftar command.`
    }, { quoted: m });
    return true;
 }
-if (isFileRequest && !isDeleteFileRequest) {
+if (isFileConfirmation) {
 const fileRequest = parseFileRequest(body);
-if (fileRequest || isFileConfirmation) {
    const character = explicitCharacter || lastCharacterMap.get(m.chat) || "trina";
    return await handleFileAssistant(
       { ...m, body },
@@ -1301,7 +1285,6 @@ if (fileRequest || isFileConfirmation) {
       body
    );
 }
-}
 
 // ===================================================
       // KONDISI 2: ATURAN KHUSUS OWNER
@@ -1310,15 +1293,13 @@ if (fileRequest || isFileConfirmation) {
          return false;
       }
 
-      if (!isImage && !isSingingRequest && !isMentionOrKeyword && !isReplyToBot && !isVoiceConversation) {
+      if (!isImage && !isMentionOrKeyword && !isReplyToBot && !isVoiceConversation) {
          return false;
       }
 
       await sock.sendMessage(m.chat, { react: { text: "⏳", key: m.key } });
 
-      const baseQueryText = isSingingRequest
-         ? `Nyanyikan jawaban atau lirik sesuai permintaan ini sebagai lagu pendek dengan melodi, jangan hanya dibacakan: ${body}`
-         : body || "Apa pendapatmu tentang gambar ini?";
+      const baseQueryText = body || "Apa pendapatmu tentang gambar ini?";
       const quotedConversation = isReplyToBot
          ? String(m.quoted?.text || m.quoted?.caption || "").trim()
          : "";
@@ -1344,13 +1325,13 @@ if (fileRequest || isFileConfirmation) {
 
             if (imgBuffer) {
                try {
-                  const uploadedUrl = await UploadFileUgu(imgBuffer);
+const uploadedUrl = await uploadPutIcu(imgBuffer);
                   if (uploadedUrl && typeof uploadedUrl === 'string') {
                      imageParam = uploadedUrl.trim();
                   }
-               } catch (errUgu) {
-                  console.error("Gagal Upload Uguu, fallback ke Base64:", errUgu.message);
-               }
+} catch (uploadError) {
+   console.error("Gagal upload gambar ke put.icu, fallback ke Base64:", uploadError.message);
+}
 
                if (!imageParam) {
                   const detectedMime = mime || 'image/jpeg';
@@ -1358,7 +1339,7 @@ if (fileRequest || isFileConfirmation) {
                }
             }
          } catch (e) {
-            console.error("Gagal download/process image untuk Trina AI:", e);
+   console.error("Gagal download/process image untuk Trina AI:", e);
             await sock.sendMessage(m.chat, { react: { text: "❌", key: m.key } });
             return false;
          }
@@ -1376,21 +1357,17 @@ const requestCharacter = async (character, conversationContext = "", dialogueIns
 };
 
 const responses = [];
-const richMessages = new Map();
 const isCharacterConversation = requestedCharacters.length > 1;
 
-for (const character of requestedCharacters) {
+for (let index = 0; index < requestedCharacters.length; index++) {
+   const character = requestedCharacters[index];
    const characterName = character === "atri" ? "Atri" : "Trina";
-   const rich = voiceProgress && requestedCharacters.length === 1
-      ? voiceProgress.rich
-      : new AIRich(sock)
-         .setTitle(`${characterName} AI`)
-         .addText(`${characterName} sedang berpikir...`, { id: "thinking" });
-   const sent = voiceProgress && requestedCharacters.length === 1
-      ? { key: { id: voiceProgress.messageId } }
-      : await rich.send(m.chat, { quoted: m });
-   richMessages.set(character, { rich, messageId: sent.key.id });
-   rememberCharacterMessage(sent, character, m.chat);
+   const progress = voiceProgress && index === 0
+      ? voiceProgress
+      : await createPlainProgress(sock, m.chat, m, `${characterName} sedang berpikir...`);
+   progress.onMessageKeyChange = key => rememberCharacterMessage({ key }, character, m.chat);
+   responseProgressMessages.set(character, progress);
+   rememberCharacterMessage({ key: progress.messageKey }, character, m.chat);
 }
 
 for (let index = 0; index < requestedCharacters.length; index++) {
@@ -1407,7 +1384,20 @@ const response = await requestCharacter(
 );
 responses.push({ character, response });
 const generatedReply = response.data?.result?.reply;
-if (generatedReply) {
+if (isApiFallbackReply(generatedReply)) {
+   const error = {
+      message: `${character === "atri" ? "Atri" : "Trina"} API mengembalikan pesan fallback.`,
+      response: {
+         status: response.status,
+         data: response.data
+      }
+   };
+   console.error("[TRIGGERTRINA API FALLBACK]", {
+      character,
+      status: response.status,
+      data: maskSensitiveText(JSON.stringify(response.data))
+   });
+} else if (generatedReply) {
 addConversationTurn(
    m.chat,
    character === "atri" ? "Atri" : "Trina",
@@ -1418,27 +1408,23 @@ addConversationTurn(
 
 if (responses.some(({ response }) => response.data?.result)) {
 for (const { character, response } of responses) {
-   const richMessage = richMessages.get(character);
-   if (!richMessage) continue;
+   const progress = responseProgressMessages.get(character);
+   if (!progress) continue;
 
    const reply = response.data?.result?.reply;
    const characterName = character === "atri" ? "Atri" : "Trina";
-   const text = reply
+   const text = isApiFallbackReply(reply)
+      ? `${characterName} lagi tidak bisa tersambung ke layanan AI. Coba lagi sebentar ya.`
+      : reply
       ? `${reply}${CHARACTER_FOOTERS[character]}`
       : `${characterName} tidak mendapatkan jawaban dari API.`;
 
-   richMessage.rich.delete(voiceProgress && requestedCharacters.length === 1 ? "voice-thinking" : "thinking");
-   richMessage.rich.addText(text, { id: "result" });
-   await richMessage.rich.sendEdit(m.chat, richMessage.messageId);
+   await updatePlainProgress(progress, text);
 }
 } else {
-   for (const [character, richMessage] of richMessages) {
+   for (const [character, progress] of responseProgressMessages) {
       const characterName = character === "atri" ? "Atri" : "Trina";
-      richMessage.rich.delete(voiceProgress && requestedCharacters.length === 1 ? "voice-thinking" : "thinking");
-      richMessage.rich.addText(`${characterName} tidak mendapatkan jawaban dari API.`, {
-         id: "error"
-      });
-      await richMessage.rich.sendEdit(m.chat, richMessage.messageId);
+      await updatePlainProgress(progress, `${characterName} tidak mendapatkan jawaban dari API.`);
    }
 }
 
@@ -1447,6 +1433,17 @@ return true;
 
    } catch (err) {
       console.error("Error TriggerTrina API:", err.response?.data || err.message);
+      for (const [character, progress] of responseProgressMessages) {
+         const characterName = character === "atri" ? "Atri" : "Trina";
+         try {
+            await updatePlainProgress(
+               progress,
+               `${characterName} gagal memproses permintaan. Coba lagi sebentar ya.`
+            );
+         } catch (updateError) {
+            console.error("[TRIGGERTRINA] Gagal memperbarui pesan progress:", updateError);
+         }
+      }
       await sock.sendMessage(m.chat, { react: { text: "❌", key: m.key } });
       return false;
    }

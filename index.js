@@ -1,5 +1,14 @@
 process.on("uncaughtException", (err) => {
   console.error("Caught exception:", err);
+  recordRuntimeLog("uncaught-exception", err?.stack || err?.message || String(err));
+});
+
+process.on("unhandledRejection", (reason) => {
+  console.error("Unhandled promise rejection:", reason);
+  recordRuntimeLog(
+    "unhandled-rejection",
+    reason?.stack || reason?.message || String(reason)
+  );
 });
 
 import "./settings.js";
@@ -33,8 +42,10 @@ import nou from 'node-os-utils';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-import { plugins_handler, owners } from "./handler.js"; 
+import { plugins_handler, owners, recordRuntimeLog } from "./handler.js";
 import { loadPlugins, startWatcher } from "./control/plugins.js";
+import { ensureAudioStickerProtoPatched } from "./control/audio-sticker.js";
+import { invalidateGroupAccessCache } from "./control/group-access.js";
 
 const tio = nou.os.oos();
 const tot = nou.drive.info();
@@ -72,6 +83,7 @@ const downloadCache = new Set();
 import { initDb, getSettings, getGroup } from './control/database.js';
 import { isChatBanned } from './control/banned-chats.js';
 import { attachOfferCall } from './control/offer-call.js';
+import { startDiscordBot } from './control/discord-bot.js';
 
 // ** sistem database ** //
 await initDb();
@@ -81,6 +93,7 @@ global.public = settingEnabled(botSet.public);
 global.triggerTrinaEnabled = botSet.triggerTrina !== 0;
 global.prefix = botSet.prefix;
 global.multiprefix = settingEnabled(botSet.multiprefix);
+global.wrongPrefixNotify = settingEnabled(botSet.wrongPrefixNotify);
 global.autoread = settingEnabled(botSet.autoread);
 global.readsw = settingEnabled(botSet.readsw);
 global.reactsw = settingEnabled(botSet.reactsw);
@@ -94,6 +107,33 @@ const store = makeInMemoryStore({ logger: pino().child({ level: 'silent', stream
 const pairingCode = true;
 const pairingState = { lastRequest: 0, inFlight: false, retryCount: 0 };
 const reconnectState = { attempts: 0, lastReconnectAt: 0 };
+const VIEW_ONCE_TYPES = [
+  'viewOnceMessageV2Extension',
+  'viewOnceMessageV2',
+  'viewOnceMessage',
+];
+const VIEW_ONCE_MEDIA_TYPES = ['imageMessage', 'videoMessage', 'audioMessage'];
+
+const hasMediaMessage = (message) => {
+  let content = message;
+
+  for (let depth = 0; content && depth < 8; depth += 1) {
+    const viewOnceType = VIEW_ONCE_TYPES.find((type) => content[type]?.message);
+    if (viewOnceType) {
+      content = content[viewOnceType].message;
+      continue;
+    }
+
+    if (content.ephemeralMessage?.message) {
+      content = content.ephemeralMessage.message;
+      continue;
+    }
+
+    return VIEW_ONCE_MEDIA_TYPES.some((type) => Boolean(content[type]));
+  }
+
+  return false;
+};
 
 async function requestPairingSafe(sock, number, customPair = null) {
   const now = Date.now();
@@ -122,6 +162,7 @@ async function requestPairingSafe(sock, number, customPair = null) {
 }
 
 async function startBot() {
+  ensureAudioStickerProtoPatched();
   const { state, saveCreds } = await useMultiFileAuthState('Auth');
   const { version: v } = await fetchLatestBaileysVersion();
 
@@ -147,6 +188,11 @@ async function startBot() {
 
   store?.bind(sock.ev);
   sock.store = store;
+  startAutoEvent(sock);
+  const recentViewOnceMessages = new Map();
+  const recentViewOnceLimit = 500;
+  sock.loadRecentViewOnceMessage = (chat, id) =>
+    recentViewOnceMessages.get(`${chat}\0${id}`) || null;
   console.clear();
 
   sock.ev.on('creds.update', saveCreds);
@@ -310,8 +356,33 @@ async function startBot() {
   // ── Message Handler ───────────────────────────────────────────
   sock.ev.on("messages.upsert", async (chatUpdate) => {
     try {
+      for (const eventMessage of chatUpdate.messages || []) {
+        if (eventMessage?.key?.remoteJid === "status@broadcast") {
+          console.log("[STATUS TRACE] Pesan status diterima listener utama.", {
+            type: chatUpdate.type,
+            hasMessage: Boolean(eventMessage.message),
+            hasMessageId: Boolean(eventMessage.key.id),
+            hasParticipant: Boolean(eventMessage.key.participant || eventMessage.participant),
+            hasParticipantAlt: Boolean(eventMessage.key.participantAlt),
+            hasSenderPn: Boolean(eventMessage.key.senderPn)
+          });
+        }
+      }
+
       if (chatUpdate.type === 'notify' || chatUpdate.type === 'append') {
         for (const storedMessage of chatUpdate.messages || []) {
+          const messageChat = storedMessage.key?.remoteJid;
+          const messageId = storedMessage.key?.id;
+          if (messageChat && messageId && hasMediaMessage(storedMessage.message)) {
+            const cacheKey = `${messageChat}\0${messageId}`;
+            recentViewOnceMessages.delete(cacheKey);
+            recentViewOnceMessages.set(cacheKey, storedMessage);
+            if (recentViewOnceMessages.size > recentViewOnceLimit) {
+              const oldestKey = recentViewOnceMessages.keys().next().value;
+              recentViewOnceMessages.delete(oldestKey);
+            }
+          }
+
           if (!storedMessage.message || !storedMessage.key?.remoteJid?.endsWith('@g.us')) continue;
           if (storedMessage.message.protocolMessage) continue;
           try {
@@ -364,12 +435,15 @@ async function startBot() {
       }
       
       const isOwner = await plugins_handler(m, sock, chatUpdate);
+      if (m.groupAccessBlocked) return;
+      if (m.eventPluginHandled) return;
       if (m.isGroup && isChatBanned(m.chat) && !isOwner) return;
 
       await checkGame(m, sock);
 
       const body = m.text || m.caption || m.message?.conversation || m.message?.extendedTextMessage?.text || m.message?.imageMessage?.caption || m.msg?.text || '';
       const isPluginCommand = /^[\.!\/#$%^&*]/.test(body.trim());
+      const isTriggerTrinaCommand = m.isTriggerTrinaCommand === true;
       const autoDownloadUrl = findAutoDownloadUrl(body);
 
       const aiTagHandled = await handleAiTag(m, { sock, isOwner });
@@ -380,7 +454,7 @@ async function startBot() {
     const isImage = m.mtype === 'imageMessage' || (m.quoted && m.quoted.mtype === 'imageMessage') || /image/g.test(m.msg?.mimetype || m.quoted?.msg?.mimetype || '');
 
     // Jika bukan command plugin, jalankan AI Trina/Atri
-    if (!autoDownloadUrl && !isPluginCommand && global.triggerTrinaEnabled && await handleTriggerTrina(m, sock, isOwner)) return;
+    if (!autoDownloadUrl && (!isPluginCommand || isTriggerTrinaCommand) && global.triggerTrinaEnabled && await handleTriggerTrina(m, sock, isOwner)) return;
 
     if (body && !body.startsWith('.') && !body.startsWith('!') && !body.startsWith('/')) {
 
@@ -420,6 +494,7 @@ async function startBot() {
           } catch (error) {
             const detail = describeAutoDownloadError(error);
             console.error(`[AUTO DOWNLOAD] ${platform || 'Media'} gagal:`, error);
+            recordRuntimeLog("auto-download-error", `${platform || "Media"}: ${detail}`);
             try {
               await sock.sendMessage(m.chat, {
                 text: `Download otomatis ${platform ? `(${platform}) ` : ''}gagal.\nDetail: ${detail}`,
@@ -433,6 +508,7 @@ async function startBot() {
     }
   } catch (err) {
     console.error("Error on message:", err);
+    recordRuntimeLog("message-handler-error", err?.stack || err?.message || String(err));
   }
 });
 
@@ -470,9 +546,9 @@ sock.ev.on('messages.update', async (updates) => {
   await startAutoSholat(sock);
   startAutoBerita();
   startAutoMotivasi(sock);
-	startAutoEvent(sock);
   
   sock.ev.on("group-participants.update", async (update) => {
+    invalidateGroupAccessCache(update?.id);
     await WelcomeMessage(sock, update);
   });
   
@@ -696,6 +772,9 @@ sock.ev.on('messages.update', async (updates) => {
 }
 
 startBot();
+startDiscordBot().catch(error => {
+  console.error("[DISCORD] Startup failed:", error);
+});
 
 fs.watchFile(__filename, () => {
   fs.unwatchFile(__filename);

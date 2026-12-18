@@ -1,5 +1,5 @@
 import axios from 'axios'
-import uploadTop4top from '../../control/uploadTop4top.js'
+import uploadPutIcu from '../../control/uploadPutIcu.js'
 
 let handler = async (m, { sock, usedPrefix, command }) => {
   const apiKey = global.btc
@@ -24,8 +24,7 @@ let handler = async (m, { sock, usedPrefix, command }) => {
     const audioBuffer = await q.download?.()
     if (!audioBuffer) throw new Error('Gagal mengunduh file audio dari WhatsApp.')
 
-    // 3. Upload media via Top4top
-    const audioUrl = await uploadTop4top(audioBuffer)
+    const audioUrl = await uploadPutIcu(audioBuffer)
 
     // 4. Fetch data dari API Botcahx
     const endpoint = `https://api.botcahx.eu.org/api/tools/voiceremover?apikey=${apiKey}&url=${encodeURIComponent(audioUrl)}`

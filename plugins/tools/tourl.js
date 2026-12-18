@@ -1,4 +1,4 @@
-import uploadImage from '../../control/uploadTop4top.js'
+import uploadPutIcu from '../../control/uploadPutIcu.js'
 import { generateWAMessageFromContent, proto } from '@whiskeysockets/baileys'
 
 let handler = async (m, { sock }) => {
@@ -23,7 +23,7 @@ let handler = async (m, { sock }) => {
     let media = await q.download()
     if (!media) throw new Error('Gagal mendownload media')
 
-    let url = await uploadImage(media)
+    let url = await uploadPutIcu(media)
     let captionText = `◦ *URL Media* : ${url}\n◦ *Mimetype* : ${mime}`
 
     let msg = generateWAMessageFromContent(m.chat, {
@@ -65,6 +65,6 @@ let handler = async (m, { sock }) => {
 
 handler.help = ['tourl', 'upload']
 handler.tags = ['tools']
-handler.command = ['tourl', 'upload', 'top4top']
+handler.command = ['tourl', 'upload']
 
 export default handler

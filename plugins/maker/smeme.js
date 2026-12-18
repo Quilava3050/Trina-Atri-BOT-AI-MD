@@ -1,5 +1,5 @@
 import axios from "axios";
-import { uploadImage } from "../../control/ugUploade.js";
+import uploadPutIcu from "../../control/uploadPutIcu.js";
 
 const normalizeMemeText = text => String(text || "").toLocaleUpperCase();
 
@@ -12,11 +12,6 @@ const getMediaBuffer = async message => {
     throw new Error("Gambar kosong atau gagal diunduh.");
   }
   return buffer;
-};
-
-const getUploadUrl = uploadResult => {
-  if (typeof uploadResult === "string") return uploadResult;
-  return uploadResult?.url || uploadResult?.link || uploadResult?.src || "";
 };
 
 const handler = async (m, { sock, args, example, reply }) => {
@@ -48,7 +43,7 @@ const handler = async (m, { sock, args, example, reply }) => {
       react: { text: "⏳", key: m.key }
     });
 
-    const imageUrl = getUploadUrl(await uploadImage(await getMediaBuffer(target)));
+    const imageUrl = await uploadPutIcu(await getMediaBuffer(target));
     if (!imageUrl) throw new Error("Upload gambar tidak menghasilkan URL.");
 
     const memeTop = topText || "_";

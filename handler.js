@@ -22,9 +22,87 @@ import { exec, spawn, execSync } from 'child_process';
 
 //=============================================//
 // * import file
-import { handleMessage, getPluginStats, hasPluginCommand } from "./control/plugins.js"
+import { handleMessage, handlePrivateMessage, getPluginStats, hasPluginCommand } from "./control/plugins.js"
 import { getGroup, db, getSettings, getUser, incrementData } from './control/database.js';
 import { isChatBanned } from './control/banned-chats.js';
+import { hasPamPermission } from "./control/pam-permissions.js";
+import { isGroupMember } from "./control/group-access.js";
+
+const maskTerminalSecrets = text => String(text)
+  .replace(/(["']?(?:token|apikey|api_key|password|passwd|secret|authorization)["']?\s*[:=]\s*["']?)[^"',\s}]+/gi, "$1***")
+  .replace(/\b\d{8,16}:[A-Za-z0-9_-]{20,}\b/g, "***");
+
+const sanitizeTerminalText = text => String(text)
+  .replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, "")
+  .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "");
+
+export const recordRuntimeLog = (type, details) => {
+  const entry = {
+    type: String(type || "event"),
+    details: sanitizeTerminalText(maskTerminalSecrets(details)).slice(0, 2000)
+  };
+  const isMessage = entry.type === "message-detected";
+  const title = isMessage
+    ? chalk.bgGreen.black.bold(" ✓ - MESSAGE DETECTED ")
+    : chalk.bgRed.white.bold(` ! - ${entry.type.toUpperCase()} `);
+  const divider = chalk.gray("─".repeat(44));
+  const lines = entry.details
+    .split("\n")
+    .filter(line => !line.includes("[✓ - MESSAGE DETECTED]") && !/^─+$/.test(line));
+  const content = lines.map(line => {
+    const separator = line.indexOf(":");
+    if (separator < 0) return chalk.white(line);
+
+    const label = line.slice(0, separator + 1);
+    const value = line.slice(separator + 1).trim();
+    const color = /Is Cmd/.test(label)
+      ? value === "Yes" ? chalk.green : chalk.red
+      : /Command|Name/.test(label)
+        ? chalk.cyan
+        : /Chat In/.test(label)
+          ? chalk.blue
+          : /Status/.test(label)
+            ? chalk.yellow
+            : /Sender/.test(label)
+              ? chalk.magenta
+              : chalk.green;
+    return `${chalk.white(label.padEnd(14))} ${color(value)}`;
+  }).join("\n");
+  console.log(`\n${title}\n${divider}\n${content}\n${divider}\n`);
+};
+
+export const recordRuntimeMessage = (message, status = "unknown") => {
+  if (!message) return;
+  const text = String(
+    message.text ||
+    message.caption ||
+    message.body ||
+    message.message?.conversation ||
+    message.message?.extendedTextMessage?.text ||
+    message.msg?.caption ||
+    message.msg?.text ||
+    ""
+  ).trim();
+  const safeText = text
+    .replace(/\r?\n/g, "\\n")
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "");
+  const commandMatch = text.match(/^[.!#$%^&*](\S+)/);
+  const isCommand = message.runtimeIsRegisteredCommand ?? Boolean(commandMatch);
+  const command = message.runtimeCommand || (isCommand ? commandMatch?.[1] : null);
+  const chat = message.chat || message.key?.remoteJid || "unknown";
+  recordRuntimeLog("message-detected", [
+    "[✓ - MESSAGE DETECTED]",
+    "────────────────────────────────",
+    `› Text      : ${safeText ? safeText.slice(0, 1000) : `[${message.mtype || "media"}]`}`,
+    `› Is Cmd    : ${isCommand ? "Yes" : "No"}`,
+    `› Command   : ${message.runtimeIsCmd || isCommand ? command || "-" : "-"}`,
+    `› Chat In   : ${message.isGroup || chat.endsWith("@g.us") ? "GROUP" : "PRIVATE"}`,
+    `› Status    : ${String(status).toUpperCase()}`,
+    `› Name      : ${message.pushName || message.name || "Unknown"}`,
+    `› Sender    : ${message.sender || message.key?.participant || "unknown"}`,
+    "────────────────────────────────"
+  ].join("\n"));
+};
 
 //=============================================//
 const readOwners = () => {
@@ -41,6 +119,20 @@ const readOwners = () => {
 export const owners = readOwners();
 const wrongPrefixCooldown = new Map();
 const lidResolveCache = new Map();
+const groupAccessNoticeCooldown = new Map();
+
+const shouldNotifyGroupAccess = (key, cooldown) => {
+  const now = Date.now();
+  const lastNotice = groupAccessNoticeCooldown.get(key) || 0;
+  if (now - lastNotice <= cooldown) return false;
+
+  if (groupAccessNoticeCooldown.size >= 1000 && !groupAccessNoticeCooldown.has(key)) {
+    const oldestKey = groupAccessNoticeCooldown.keys().next().value;
+    groupAccessNoticeCooldown.delete(oldestKey);
+  }
+  groupAccessNoticeCooldown.set(key, now);
+  return true;
+};
 
 const normalizeUserId = (value = "") => {
   if (!value) return "";
@@ -63,29 +155,58 @@ const idsMatch = (a = "", b = "") => {
   return Boolean(aNum && bNum && aNum === bNum);
 };
 
+const hasStickerContent = message => {
+  let content = message;
+  for (let depth = 0; content && depth < 8; depth += 1) {
+    if (content.stickerMessage || content.audioStickerMessage) return true;
+
+    const wrapped =
+      content.ephemeralMessage?.message ||
+      content.viewOnceMessage?.message ||
+      content.viewOnceMessageV2?.message ||
+      content.viewOnceMessageV2Extension?.message ||
+      content.documentWithCaptionMessage?.message ||
+      content.editedMessage?.message;
+    if (!wrapped) break;
+    content = wrapped;
+  }
+  return false;
+};
+
 const resolveLid = async (sock, jid) => {
   if (!jid || !String(jid).endsWith('@lid')) return [];
   if (lidResolveCache.has(jid)) return lidResolveCache.get(jid);
 
-  try {
-    const resolved = [];
-    const lidMapping = sock.signalRepository?.lidMapping || sock.lidMapping;
+  const resolved = [];
+  const lidMapping = sock.signalRepository?.lidMapping || sock.lidMapping;
 
-    if (lidMapping?.getPNForLID) {
+  if (typeof lidMapping?.getPNForLID === 'function') {
+    try {
       const phoneJid = await lidMapping.getPNForLID(jid);
       if (phoneJid) resolved.push(phoneJid);
+    } catch (error) {
+      console.warn("[OWNER] Gagal resolve LID melalui mapping:", error?.message || error);
     }
+  }
 
-    if (!resolved.length && sock.onWhatsApp) {
+  const hasPhoneJid = resolved.some(value =>
+    typeof value === "string" && value.endsWith("@s.whatsapp.net")
+  );
+  if (!hasPhoneJid && typeof sock.onWhatsApp === "function") {
+    try {
       const result = await sock.onWhatsApp(jid);
       resolved.push(...(result || []).flatMap(entry => [entry?.jid, entry?.lid]).filter(Boolean));
+    } catch (error) {
+      console.warn("[OWNER] Gagal resolve LID melalui WhatsApp:", error?.message || error);
     }
-
-    lidResolveCache.set(jid, resolved);
-    return resolved;
-  } catch {
-    return [];
   }
+
+  if (resolved.some(value =>
+    typeof value === "string" && value.endsWith("@s.whatsapp.net")
+  )) {
+    lidResolveCache.set(jid, resolved);
+  }
+  return resolved;
 };
 
 //=============================================//
@@ -107,19 +228,6 @@ const body =
 const you = JSON.parse(fsSync.readFileSync("./data/ban.json") || "[]");
 const list = JSON.parse(fsSync.readFileSync("./data/list.json"))
 
-if (m.isGroup) {
-  // cek list dulu sebelum proses command
-  const listCheck = list.find(e => e.chatId === m.chat && e.cmd === body);
-  if (listCheck) {
-    if (listCheck.img) {
-      sock.sendMessage(m.chat, { image: { url: listCheck.img }, caption: listCheck.respon }, { quoted: m });
-    } else {
-      m.reply(listCheck.respon);
-    }
-    return;
-  }
-}
-
 const chatDb = await getGroup(m.chat);
 const globalPrefix = global.prefix || '.';
 const isMultiPrefix = global.multiprefix === true;
@@ -127,12 +235,18 @@ const isMultiPrefix = global.multiprefix === true;
 let prefix = null;
 let isCmd = false;
 const rawCommandBody = body.trim();
+const isRemovedLogCommand = /^\/(?:log\b|cek\s+(?:logs?|error\b)|ringkas(?:an)?\s+error\b|lihat\s+error\b|error\s+terakhir\b)/i.test(rawCommandBody);
+const isTriggerTrinaCommand = !isRemovedLogCommand && /^\/(?:help|bantuan|reset|status\b|tree\b|cari\b|find\b|analisis\b|info\b|cek\b|import\b|ls\b|dir\b|grap\b|edit\b|kirim(?:kan)?\b|hapus\b|list\b)/i.test(rawCommandBody);
+m.isTriggerTrinaCommand = isTriggerTrinaCommand;
 const isPrefixlessEvalShortcut =
   (Boolean(m.quoted) && /^q$/i.test(rawCommandBody)) ||
   /^\$(?:\s|$)/.test(rawCommandBody) ||
   /^=>(?:\s|$)/.test(rawCommandBody);
 
-if (isPrefixlessEvalShortcut) {
+if (isTriggerTrinaCommand) {
+    prefix = null;
+    isCmd = false;
+} else if (isPrefixlessEvalShortcut) {
     prefix = '';
     isCmd = true;
 } else if (isMultiPrefix) {
@@ -147,7 +261,13 @@ if (isPrefixlessEvalShortcut) {
     const validPrefixes = /^[.!/#$%^&*]/.test(firstChar); // hanya simbol umum
     if (!isLetter && validPrefixes && body.length > 1 && firstChar !== globalPrefix) {
         const cmd = body.slice(1).split(' ')[0];
-        if (cmd && cmd.length < 20 && /^[a-zA-Z]/.test(cmd)) { // cmd harus huruf
+        if (
+            cmd &&
+            cmd.length < 20 &&
+            /^[a-zA-Z]/.test(cmd) &&
+            global.wrongPrefixNotify !== false &&
+            await hasPluginCommand(cmd)
+        ) {
             const cooldownKey = `${m.sender}_${m.chat}`;
             const lastSent = wrongPrefixCooldown.get(cooldownKey) || 0;
             const now = Date.now();
@@ -225,28 +345,30 @@ const participantIds = participant => [
 const senderIds = [
   m.sender,
   m.senderLid,
+  m.senderPn,
   m.key?.participant,
-  m.key?.senderPn
+  m.key?.participantAlt,
+  m.key?.senderPn,
+  ...(!m.isGroup ? [m.key?.remoteJidAlt] : [])
 ].filter(Boolean);
 
+const resolvedLids = await Promise.all(
+  senderIds.filter(id => String(id).endsWith('@lid')).map(id => resolveLid(sock, id))
+);
+const allSenderIds = [...new Set([
+  ...senderIds,
+  ...resolvedLids.flat()
+])];
+
 const senderParticipant = participants.find(participant =>
-  participantIds(participant).some(id => senderIds.some(senderId => idsMatch(id, senderId)))
+  participantIds(participant).some(id => allSenderIds.some(senderId => idsMatch(id, senderId)))
 );
 
 let resolvedSenderIds = [
-  ...senderIds,
+  ...allSenderIds,
   ...participantIds(senderParticipant)
 ];
-
-if (!m.isGroup) {
-  const resolvedLids = await Promise.all(
-    senderIds.filter(id => String(id).endsWith('@lid')).map(id => resolveLid(sock, id))
-  );
-  resolvedSenderIds = [...new Set([
-    ...resolvedSenderIds,
-    ...resolvedLids.flat()
-  ])];
-}
+resolvedSenderIds = [...new Set(resolvedSenderIds)];
 
 const botNumber = await sock.decodeJid(sock.user.id);
 
@@ -266,6 +388,67 @@ const isChatBlocked = m.isGroup && isChatBanned(m.chat);
 const totalBan = you.length > 0 ? you.length : 0
 const isBan = you.includes(m.sender)
 const statusUsr = isOwner ? "owner" : "free user";
+
+if (!isOwner) {
+  let groupAccess;
+  try {
+    const settings = await getSettings();
+    const configuredGroupAccess = settings.groupAccess;
+    groupAccess = configuredGroupAccess
+      ? JSON.parse(configuredGroupAccess)
+      : null;
+    if (configuredGroupAccess && (!groupAccess || typeof groupAccess !== "object" || !groupAccess.jid)) {
+      throw new Error("Pengaturan grup verifikasi tidak valid.");
+    }
+  } catch (error) {
+    console.error("[GROUP ACCESS] Gagal membaca pengaturan:", error);
+    m.groupAccessBlocked = true;
+    await m.reply("❌ Verifikasi akses sedang bermasalah. Coba lagi nanti.");
+    return false;
+  }
+
+  if (groupAccess) {
+    let isAllowed = false;
+    try {
+      isAllowed = await isGroupMember(sock, groupAccess.jid, resolvedSenderIds);
+    } catch (error) {
+      console.error("[GROUP ACCESS] Gagal memeriksa anggota grup:", error);
+      m.groupAccessBlocked = true;
+      const noticeKey = `error:${m.sender}`;
+      if (shouldNotifyGroupAccess(noticeKey, 60_000)) {
+        await m.reply("❌ Grup verifikasi sementara tidak dapat diperiksa. Coba lagi nanti.");
+      }
+      return false;
+    }
+
+    if (!isAllowed) {
+      m.groupAccessBlocked = true;
+      const noticeKey = `denied:${m.sender}`;
+      if (shouldNotifyGroupAccess(noticeKey, 10 * 60_000)) {
+        await m.reply(
+          `🔒 Bot hanya dapat digunakan oleh anggota grup verifikasi *${groupAccess.name || "pilihan owner"}*.\n` +
+          (groupAccess.inviteUrl
+            ? `Gabung melalui tautan ini: ${groupAccess.inviteUrl}`
+            : `Tautan undangan belum tersedia. Silakan hubungi owner bot untuk bergabung.`)
+        );
+      }
+      return false;
+    }
+  }
+}
+
+if (m.isGroup) {
+  // cek list dulu sebelum proses command
+  const listCheck = list.find(e => e.chatId === m.chat && e.cmd === body);
+  if (listCheck) {
+    if (listCheck.img) {
+      sock.sendMessage(m.chat, { image: { url: listCheck.img }, caption: listCheck.respon }, { quoted: m });
+    } else {
+      m.reply(listCheck.respon);
+    }
+    return;
+  }
+}
 
 if (isChatBlocked && !isOwner) return;
 
@@ -488,12 +671,17 @@ if (m.isGroup) {
 //=============================================//
 if (m.isGroup) {
   if (chatDb.antisticker === 1 && isBotAdmin) {
-    if (m.message?.stickerMessage && !isOwner && !isAdmin && !m.key.fromMe) {
+    const isStickerMessage =
+      hasStickerContent(m.message) ||
+      m.mtype === 'stickerMessage' ||
+      m.mtype === 'audioStickerMessage' ||
+      Boolean(m.msg?.stickerMessage || m.msg?.audioStickerMessage);
+    if (isStickerMessage && !isOwner && !isAdmin && !m.key.fromMe) {
       const participant = m.key.participant || m.sender;
       await sock.sendMessage(m.chat, {
         text: `*Group Security!*
 › Hii @${m.sender.split('@')[0]}, pesanmu dihapus.
-› Jangan kirim *sticker* di sini!`,
+› Jangan kirim *stiker, GIF, atau Audio Sticker* di sini!`,
         mentions: [m.sender]
       }, { quoted: m });
 
@@ -908,39 +1096,53 @@ const handleData = {
     isOwner, 
     isAdmin, 
     isBotAdmin,
-    isBan, 
+    isBan,
+    pamSenderIds: resolvedSenderIds
 }
 
 if (isCmd) {
-  const isPublicMode = global.public || isOwner;
-  if (!isPublicMode) return; 
-  await handleMessage(m, sock, handleData.command.toLowerCase(), handleData);
+  let hasPamFeature = false;
+  if (!global.public && !isOwner) {
+    try {
+      hasPamFeature = hasPamPermission(resolvedSenderIds, command);
+    } catch (error) {
+      console.error("[PAM] Gagal memeriksa izin command:", error);
+      await reply("❌ Izin fitur gagal diperiksa. Hubungi owner bot.");
+      return;
+    }
+  }
+  const isPublicMode = global.public || isOwner || hasPamFeature;
+  if (!isPublicMode) {
+    const handled = await handlePrivateMessage(m, sock, handleData);
+    if (!handled) return;
+    m.eventPluginHandled = true;
+  } else {
+    const handled = await handleMessage(m, sock, handleData.command.toLowerCase(), handleData);
+    if (handled) m.eventPluginHandled = true;
+  }
+} else if (global.public || isOwner) {
+  const handled = await handleMessage(m, sock, "", handleData);
+  if (handled) m.eventPluginHandled = true;
+} else {
+  const handled = await handlePrivateMessage(m, sock, handleData);
+  if (!handled) return;
+  m.eventPluginHandled = true;
 }
 
 //=============================================//
-const from = m.key.remoteJid;
-const chatType = from.endsWith("@g.us") ? "GROUP" : "PRIVATE";
-const status = isOwner ? "owner" : "free user";
-const bodyText = m.body || m.text || (m.message ? Object.values(m.message)[0]?.text : "") || "";
-
-console.log(
-  chalk.white.bold('\n'), chalk.bgGreen.bold('[✓] - MESSAGE DETECTED'),
-  '\n' + chalk.white('──────────────────────────────'),
-  '\n' + chalk.white('› Text      :'), chalk.green(bodyText || "[Media/Non-Text]"),
-  '\n' + chalk.white('› Is Cmd    :'), isRegisteredCommand ? chalk.green('Yes') : chalk.red('No'),
-  '\n' + chalk.white('› Command   :'), isCmd ? chalk.cyan(`${prefix}${command}`) : chalk.gray('-'),
-  '\n' + chalk.white('› Chat In   :'), chalk.blue(chatType),
-  '\n' + chalk.white('› Status    :'), chalk.yellow(status),
-  '\n' + chalk.white('› Name      :'), chalk.cyan(m.pushName || "Unknown"),
-  '\n' + chalk.white('› Sender    :'), chalk.magenta(m.sender),
-  '\n' + chalk.white('──────────────────────────────') + '\n'
-);
+recordRuntimeMessage({
+  ...m,
+  runtimeCommand: isCmd ? `${prefix}${command}` : null,
+  runtimeIsCmd: isCmd,
+  runtimeIsRegisteredCommand: isRegisteredCommand
+}, isOwner ? "owner" : "free user");
 
 return isOwner;
 
 //=============================================//
 } catch (err) {
-console.log(err)
+console.error("[MESSAGE HANDLER] Gagal memproses pesan:", err);
+recordRuntimeLog("message-handler-error", err?.stack || err?.message || String(err));
 await sock.sendMessage(global.owner+"@s.whatsapp.net", {text: err.toString()}, {quoted: m})
 }}
 

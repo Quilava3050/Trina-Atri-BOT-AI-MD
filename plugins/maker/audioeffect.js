@@ -1,5 +1,5 @@
 import fetch from 'node-fetch';
-import { UploadFileUgu } from '../../control/ugUploade.js';
+import uploadPutIcu from '../../control/uploadPutIcu.js';
 
 let handler = async (m, { sock, conn, text, usedPrefix, command }) => {
    const client = sock || conn;
@@ -40,18 +40,7 @@ let handler = async (m, { sock, conn, text, usedPrefix, command }) => {
          return m.reply('Gagal mengunduh audio dari WhatsApp.');
       }
 
-      // Upload ke Uguu
-      let uguuResult = await UploadFileUgu(audioBuffer);
-      
-      // Ambil string URL-nya jika responnya berupa object
-      let rawUrl = typeof uguuResult === 'object' ? (uguuResult.url || uguuResult.result || uguuResult.file) : uguuResult;
-
-      if (!rawUrl || typeof rawUrl !== 'string') {
-         return m.reply('Gagal mendapatkan URL audio dari Uguu.');
-      }
-
-      // Bersihkan URL dari spasi/karakter tersembunyi
-      const audioUrl = rawUrl.trim();
+      const audioUrl = await uploadPutIcu(audioBuffer);
 
       // Panggil API Audio Effect Zansxart
       const endpoint = `https://api.zansxart.me/api/tools/audioeffect?url=${encodeURIComponent(audioUrl)}&effect=${encodeURIComponent(effect)}`;
@@ -88,6 +77,6 @@ let handler = async (m, { sock, conn, text, usedPrefix, command }) => {
 
 handler.help = ['audioeffect <efek>', 'efekaudio <efek>'];
 handler.tags = ['tools', 'audio'];
-handler.command = ['soundeffect','efekaudio','audioeffect']
+handler.command = ['soundeffect','efekaudio','audioeffect','sofect']
 
 export default handler;
