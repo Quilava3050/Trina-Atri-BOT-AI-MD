@@ -10,7 +10,11 @@ let handler = async (m, { sock, conn, args, usedPrefix, command }) => {
    }
 
    let audioUrl = '';
-   const q = m.quoted ? m.quoted : m;
+   const currentMedia = m.msg || m.message?.audioMessage || m.message?.videoMessage || m;
+   const currentMime = String(currentMedia.mimetype || '');
+   const currentType = m.mtype || m.mediaType || '';
+   const currentHasAudioVideo = /audio|video/i.test(currentType) || /^(audio|video)\//i.test(currentMime);
+   const q = currentHasAudioVideo ? m : m.quoted ? m.quoted : m;
    const mime = (q.msg || q).mimetype || '';
 
    // Jika user me-reply media (audio/video)

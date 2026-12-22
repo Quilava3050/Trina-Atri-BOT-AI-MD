@@ -1,30 +1,78 @@
-import { AkinatorClient, Answers, Themes } from 'akinator-client'
+import axios from 'axios'
 import { generateWAMessageFromContent } from '@whiskeysockets/baileys'
 
+const API_TIMEOUT = 30_000
+const PENDING_THEME_TTL = 5 * 60_000
+
 const themes = {
-  karakter: { id: 'karakter', label: 'Karakter', theme: Themes.Character, language: 'id' },
-  hewan: { id: 'hewan', label: 'Hewan', theme: Themes.Animals, language: 'en' },
-  objek: { id: 'objek', label: 'Objek', theme: Themes.Objects, language: 'en' }
+  karakter: { id: 1, label: 'Karakter' },
+  objek: { id: 2, label: 'Benda' },
+  hewan: { id: 14, label: 'Hewan' }
 }
 
 const answerOptions = [
-  { label: 'Ya', answer: Answers.Yes },
-  { label: 'Tidak', answer: Answers.No },
-  { label: 'Tidak tahu', answer: Answers.IDontKnow },
-  { label: 'Mungkin ya', answer: Answers.Probably },
-  { label: 'Mungkin tidak', answer: Answers.ProbablyNot }
+  { label: 'Ya', answer: 0 },
+  { label: 'Tidak', answer: 1 },
+  { label: 'Tidak tahu', answer: 2 },
+  { label: 'Mungkin ya', answer: 3 },
+  { label: 'Mungkin tidak', answer: 4 }
 ]
+
+const requestAkinator = async (params) => {
+  const apiKey = String(global.zansxart || '').trim()
+  if (!apiKey) throw new Error('API key Zansxart belum dikonfigurasi.')
+
+  const apiBase = String(global.APIs?.zansxart || 'https://api.zansxart.me').replace(/\/+$/, '')
+  try {
+    const response = await axios.get(`${apiBase}/api/game/akinator`, {
+      params,
+      headers: { 'X-API-Key': apiKey },
+      timeout: API_TIMEOUT
+    })
+    const payload = response.data
+    if (payload?.status !== true) {
+      throw new Error(payload?.message || payload?.error || 'API Akinator menolak permintaan.')
+    }
+    if (params.action !== 'end' && !payload.data) {
+      throw new Error('API Akinator tidak mengembalikan data permainan.')
+    }
+    return payload.data
+  } catch (error) {
+    const status = error.response?.status
+    const detail = error.response?.data?.message || error.response?.data?.error
+    throw new Error(
+      `Gagal menghubungi API Akinator${status ? ` (HTTP ${status})` : ''}: ${detail || error.message}`
+    )
+  }
+}
+
+const getGuess = (data) => {
+  const candidates = [data.guess, data.character, data.winResult, data.result, data]
+  const guess = candidates.find(candidate =>
+    candidate && typeof candidate === 'object' &&
+    (candidate.name || candidate.title || candidate.characterName)
+  )
+  if (!guess) throw new Error('API menandai tebakan benar tetapi tidak menyertakan nama karakter.')
+
+  return {
+    name: String(guess.name || guess.title || guess.characterName),
+    description: String(guess.description || guess.desc || 'Tidak ada deskripsi.'),
+    pictureUrl: guess.pictureUrl || guess.picture_url || guess.imageUrl ||
+      guess.image_url || guess.picture || guess.photoUrl || guess.photo_url ||
+      guess.image || guess.photo || null
+  }
+}
 
 const sendThemeSelection = async (sock, m, usedPrefix, command) => {
   const rows = [
-    { title: 'Karakter', description: 'Pertanyaan dalam bahasa Indonesia', id: `${usedPrefix + command} tema karakter` },
-    { title: 'Hewan', description: 'Pertanyaan dalam bahasa Inggris', id: `${usedPrefix + command} tema hewan` },
-    { title: 'Objek', description: 'Pertanyaan dalam bahasa Inggris', id: `${usedPrefix + command} tema objek` }
+    { title: 'Karakter', description: 'Tebak karakter', id: `${usedPrefix + command} tema karakter` },
+    { title: 'Benda', description: 'Tebak benda', id: `${usedPrefix + command} tema objek` },
+    { title: 'Hewan', description: 'Tebak hewan', id: `${usedPrefix + command} tema hewan` }
   ]
   const message = generateWAMessageFromContent(m.chat, {
     interactiveMessage: {
       body: { text: '🎮 *Akinator - Pilih Tema*\n\nPilih jenis yang ingin ditebak.' },
-      footer: { text: 'Tema hewan dan objek saat ini menggunakan pertanyaan bahasa Inggris.' },
+      footer: { text: 'Pilih salah satu tema untuk memulai.' },
       nativeFlowMessage: {
         buttons: [{
           name: 'single_select',
@@ -47,7 +95,7 @@ const sendQuestion = async (sock, m, aki, usedPrefix, command) => {
     title: label,
     id: `${usedPrefix + command} ${answer}`
   }))
-  if (aki.step > 0) {
+  if (aki.answers.length > 0) {
     rows.push({
       title: 'Kembali',
       description: 'Batalkan jawaban terakhir',
@@ -59,10 +107,11 @@ const sendQuestion = async (sock, m, aki, usedPrefix, command) => {
     id: `${usedPrefix + command} keluar`
   })
 
+  const progression = Number(aki.progression)
   const message = generateWAMessageFromContent(m.chat, {
     interactiveMessage: {
       body: {
-        text: `🎮 *Akinator - ${aki.themeName}*\n\n🧠 *Pertanyaan ${aki.step + 1}:* ${aki.question}\n📊 *Progress:* ${aki.progression.toFixed(2)}%\n\nPilih jawaban dari daftar di bawah.${aki.language === 'en' ? '\n\n🌐 Pertanyaan dalam bahasa Inggris.' : ''}`
+        text: `🎮 *Akinator - ${aki.themeName}*\n\n🧠 *Pertanyaan ${aki.answers.length + 1}:* ${aki.question}\n📊 *Progress:* ${progression.toFixed(2)}%\n\nPilih jawaban dari daftar di bawah.`
       },
       footer: { text: 'Akinator · Pilih salah satu jawaban' },
       nativeFlowMessage: {
@@ -70,10 +119,7 @@ const sendQuestion = async (sock, m, aki, usedPrefix, command) => {
           name: 'single_select',
           buttonParamsJson: JSON.stringify({
             title: 'Pilih jawaban',
-            sections: [{
-              title: 'Jawaban',
-              rows
-            }]
+            sections: [{ title: 'Jawaban', rows }]
           })
         }],
         messageParamsJson: '{}',
@@ -86,26 +132,17 @@ const sendQuestion = async (sock, m, aki, usedPrefix, command) => {
 }
 
 const sendGuess = async (sock, m, aki, usedPrefix, command) => {
-  const guess = aki.winResult
   const rows = [
     { title: 'Benar, akhiri permainan', id: `${usedPrefix + command} benar` },
-    { title: 'Salah, lanjutkan permainan', id: `${usedPrefix + command} salah` }
+    { title: 'Salah, akhiri permainan', id: `${usedPrefix + command} salah` },
+    { title: 'Akhiri permainan', id: `${usedPrefix + command} keluar` }
   ]
-  if (aki.step > 0) {
-    rows.push({
-      title: 'Koreksi jawaban sebelumnya',
-      description: 'Kembali ke pertanyaan terakhir',
-      id: `${usedPrefix + command} kembali`
-    })
-  }
-  rows.push({ title: 'Akhiri permainan', id: `${usedPrefix + command} keluar` })
-
   const message = generateWAMessageFromContent(m.chat, {
     interactiveMessage: {
       body: {
-        text: `🎉 *Akinator punya tebakan!*\n\n📛 *${guess.name}*\n📝 ${guess.description || 'Tidak ada deskripsi.'}\n\nTebakan Akinator benar?`
+        text: `🎉 *Akinator punya tebakan!*\n\n📛 *${aki.guess.name}*\n📝 ${aki.guess.description}\n\nTebakan Akinator benar?`
       },
-      footer: { text: 'Kamu bisa mengoreksi jawaban jika tebakan ini salah.' },
+      footer: { text: 'API Akinator tidak menyediakan aksi untuk melanjutkan setelah tebakan salah.' },
       nativeFlowMessage: {
         buttons: [{
           name: 'single_select',
@@ -136,33 +173,43 @@ const handler = async (m, { sock, args, usedPrefix, command }) => {
       }
     }
   }
-
   const input = args[0]?.toLowerCase()
   const user = global.db?.data?.users?.[m.sender]
+  const sessionKey = `${m.chat}:${m.sender}`
   sock.akinator = sock.akinator || {}
+  sock.akinatorPending = sock.akinatorPending || {}
 
   if (!input) {
     return sock.sendMessage(m.chat, {
-      text: `🎮 *Akinator - Tebak-tebakan!*\n\n📌 *Perintah:*\n• *${usedPrefix + command} mulai* - Pilih tema dan mulai bermain\n• Pilih jawaban dari daftar yang muncul\n• Gunakan opsi *Kembali* untuk membatalkan jawaban terakhir\n• *${usedPrefix + command} keluar* - Mengakhiri permainan\n\nKarakter memakai bahasa Indonesia; tema hewan dan objek memakai bahasa Inggris.`
+      text: `🎮 *Akinator - Tebak-tebakan!*\n\n📌 *Perintah:*\n• *${usedPrefix + command} mulai* - Pilih tema dan mulai bermain\n• Pilih jawaban dari daftar yang muncul\n• Gunakan opsi *Kembali* untuk membatalkan jawaban terakhir\n• *${usedPrefix + command} keluar* - Mengakhiri permainan`
     }, { quoted: fkontak })
   }
 
   if (['keluar', 'end', 'stop'].includes(input)) {
-    if (!(m.sender in sock.akinator)) {
+    const aki = sock.akinator[sessionKey]
+    if (!aki) {
       return sock.sendMessage(m.chat, { text: '🚫 Kamu tidak sedang bermain Akinator.' }, { quoted: fkontak })
     }
-    delete sock.akinator[m.sender]
-    if (user?.akinator) user.akinator.sesi = false
-    return sock.sendMessage(m.chat, { text: '✅ Kamu telah keluar dari sesi Akinator.' }, { quoted: fkontak })
+    try {
+      await requestAkinator({ action: 'end', sessionId: aki.sessionId })
+      delete sock.akinator[sessionKey]
+      if (user?.akinator) user.akinator.sesi = false
+      return sock.sendMessage(m.chat, { text: '✅ Kamu telah keluar dari sesi Akinator.' }, { quoted: fkontak })
+    } catch (error) {
+      console.error('[AKINATOR] Gagal mengakhiri sesi:', error.message)
+      return sock.sendMessage(m.chat, { text: `⚠️ ${error.message}` }, { quoted: fkontak })
+    }
   }
 
   if (['mulai', 'start'].includes(input) && !args[1]) {
-    if (m.sender in sock.akinator) {
+    if (sock.akinator[sessionKey]) {
       return sock.sendMessage(m.chat, { text: '⚠️ Kamu masih dalam sesi Akinator. Jawab dulu pertanyaannya.' }, { quoted: fkontak })
     }
+    sock.akinatorPending[sessionKey] = { createdAt: Date.now() }
     try {
       return await sendThemeSelection(sock, m, usedPrefix, command)
     } catch (error) {
+      delete sock.akinatorPending[sessionKey]
       console.error('[AKINATOR] Gagal mengirim pilihan tema:', error)
       return sock.sendMessage(m.chat, {
         text: '⚠️ Daftar tema gagal dikirim. Coba lagi sebentar.'
@@ -172,113 +219,115 @@ const handler = async (m, { sock, args, usedPrefix, command }) => {
 
   const requestedTheme = input === 'tema' ? args[1]?.toLowerCase() : ['mulai', 'start'].includes(input) ? args[1]?.toLowerCase() : null
   if (requestedTheme) {
-    if (m.sender in sock.akinator) {
+    if (sock.akinator[sessionKey]) {
       return sock.sendMessage(m.chat, { text: '⚠️ Kamu masih dalam sesi Akinator. Jawab dulu pertanyaannya atau ketik keluar.' }, { quoted: fkontak })
     }
     const selectedTheme = Object.hasOwn(themes, requestedTheme) ? themes[requestedTheme] : null
     if (!selectedTheme) {
       return sock.sendMessage(m.chat, {
-        text: `❌ Tema tidak dikenal. Pilih karakter, hewan, atau objek melalui *${usedPrefix + command} mulai*.`
+        text: `❌ Tema tidak dikenal. Pilih karakter, benda, atau hewan melalui *${usedPrefix + command} mulai*.`
       }, { quoted: fkontak })
     }
-    let aki
+    if (input === 'tema') {
+      const pending = sock.akinatorPending[sessionKey]
+      if (!pending || Date.now() - pending.createdAt > PENDING_THEME_TTL) {
+        delete sock.akinatorPending[sessionKey]
+        return sock.sendMessage(m.chat, {
+          text: `🔒 Pilihan tema ini bukan untukmu atau sudah kedaluwarsa. Mulai sesi sendiri dengan mengetik *${usedPrefix + command} mulai*, lalu pilih tema dari daftar.`
+        }, { quoted: fkontak })
+      }
+      delete sock.akinatorPending[sessionKey]
+    }
+
     try {
-      aki = new AkinatorClient({
-        language: selectedTheme.language,
-        theme: selectedTheme.theme,
-        childMode: false
+      const data = await requestAkinator({
+        action: 'start',
+        theme: selectedTheme.id,
+        lang: 'id'
       })
-      await aki.start()
-    } catch (error) {
-      console.error('[AKINATOR] Gagal memulai sesi:', error)
-      return sock.sendMessage(m.chat, {
-        text: '⚠️ Layanan Akinator sedang tidak bisa memulai permainan. Coba lagi beberapa saat nanti.'
-      }, { quoted: fkontak })
-    }
-    aki.themeName = selectedTheme.label
-    aki.language = selectedTheme.language
-
-    sock.akinator[m.sender] = aki
-    if (user?.akinator) user.akinator.sesi = true
-
-    try {
+      if (!data.sessionId || typeof data.question !== 'string' || !Number.isFinite(Number(data.progression))) {
+        throw new Error('Respons API Akinator tidak memiliki sessionId, pertanyaan, atau progres yang valid.')
+      }
+      const aki = {
+        sessionId: data.sessionId,
+        themeName: selectedTheme.label,
+        question: data.question,
+        progression: Number(data.progression),
+        answers: [],
+        won: Boolean(data.win),
+        guess: data.win ? getGuess(data) : null
+      }
+      sock.akinator[sessionKey] = aki
+      if (user?.akinator) user.akinator.sesi = true
+      if (aki.won) return await sendGuess(sock, m, aki, usedPrefix, command)
       return await sendQuestion(sock, m, aki, usedPrefix, command)
     } catch (error) {
-      console.error('[AKINATOR] Gagal mengirim pertanyaan:', error)
-      delete sock.akinator[m.sender]
-      if (user?.akinator) user.akinator.sesi = false
+      console.error('[AKINATOR] Gagal memulai sesi:', error.message)
       return sock.sendMessage(m.chat, {
-        text: '⚠️ Permainan berhasil dimulai, tetapi pertanyaan gagal dikirim. Silakan mulai ulang.'
+        text: `⚠️ ${error.message}`
       }, { quoted: fkontak })
     }
   }
 
-  if (!(m.sender in sock.akinator)) {
+  const aki = sock.akinator[sessionKey]
+  if (!aki) {
     return sock.sendMessage(m.chat, {
-      text: `⚠️ Kamu belum memulai sesi Akinator. Ketik *${usedPrefix + command} mulai*`
+      text: `🔒 Kamu belum punya sesi Akinator. Sesi hanya bisa dimainkan oleh orang yang memulainya. Ketik *${usedPrefix + command} mulai*, lalu pilih tema dari daftar yang muncul.`
     }, { quoted: fkontak })
   }
 
-  const aki = sock.akinator[m.sender]
-  if (input === 'benar') {
-    if (!aki.won) {
-      return sock.sendMessage(m.chat, { text: 'ℹ️ Akinator belum memberikan tebakan.' }, { quoted: fkontak })
-    }
-    try {
-      await aki.submitWin()
-      const guess = aki.winResult
-      const caption = `✅ *Tebakan benar!*\n\n📛 *${guess.name}*\n📝 ${guess.description || 'Tidak ada deskripsi.'}`
-      if (guess.pictureUrl) {
-        await sock.sendMessage(m.chat, { image: { url: guess.pictureUrl }, caption }, { quoted: fkontak })
-      } else {
-        await sock.sendMessage(m.chat, { text: caption }, { quoted: fkontak })
-      }
-      delete sock.akinator[m.sender]
-      if (user?.akinator) user.akinator.sesi = false
-    } catch (error) {
-      console.error('[AKINATOR] Gagal mengonfirmasi tebakan:', error)
-      return sock.sendMessage(m.chat, {
-        text: '⚠️ Tebakan belum bisa dikonfirmasi. Sesi tetap tersedia; coba lagi atau ketik keluar.'
-      }, { quoted: fkontak })
-    }
-    return
+  const endLocalSession = () => {
+    delete sock.akinator[sessionKey]
+    if (user?.akinator) user.akinator.sesi = false
   }
 
-  if (input === 'salah') {
+  if (input === 'benar' || input === 'salah') {
     if (!aki.won) {
       return sock.sendMessage(m.chat, { text: 'ℹ️ Akinator belum memberikan tebakan.' }, { quoted: fkontak })
     }
     try {
-      await aki.continue()
-      if (aki.ko) {
+      await requestAkinator({ action: 'end', sessionId: aki.sessionId })
+      endLocalSession()
+      if (input === 'benar') {
+        const caption = `✅ *Tebakan benar!*\n\n📛 *${aki.guess.name}*\n📝 ${aki.guess.description}`
+        if (aki.guess.pictureUrl) {
+          await sock.sendMessage(m.chat, { image: { url: aki.guess.pictureUrl }, caption }, { quoted: fkontak })
+        } else {
+          await sock.sendMessage(m.chat, { text: caption }, { quoted: fkontak })
+        }
+      } else {
         await sock.sendMessage(m.chat, {
-          text: '🤔 Akinator belum bisa menebak tokohmu. Permainan diakhiri, coba mulai lagi!'
+          text: '❌ Tebakan salah. Sesi ini diakhiri; kamu bisa mulai permainan baru dengan memilih tema lagi.'
         }, { quoted: fkontak })
-        delete sock.akinator[m.sender]
-        if (user?.akinator) user.akinator.sesi = false
-        return
       }
-      return await sendQuestion(sock, m, aki, usedPrefix, command)
+      return
     } catch (error) {
-      console.error('[AKINATOR] Gagal melanjutkan setelah tebakan salah:', error)
-      return sock.sendMessage(m.chat, {
-        text: '⚠️ Akinator belum bisa melanjutkan setelah tebakan salah. Sesi tetap tersedia; coba koreksi jawaban atau ketik keluar.'
-      }, { quoted: fkontak })
+      console.error('[AKINATOR] Gagal menutup sesi tebakan:', error.message)
+      return sock.sendMessage(m.chat, { text: `⚠️ ${error.message}` }, { quoted: fkontak })
     }
   }
 
   if (['kembali', 'back'].includes(input)) {
-    if (aki.step <= 0) {
+    if (aki.answers.length === 0) {
       return sock.sendMessage(m.chat, { text: 'ℹ️ Kamu sudah berada di pertanyaan pertama.' }, { quoted: fkontak })
     }
     try {
-      await aki.back()
+      const data = await requestAkinator({ action: 'back', sessionId: aki.sessionId })
+      const won = Boolean(data.win)
+      const guess = won ? getGuess(data) : null
+      if (!won && (typeof data.question !== 'string' || !Number.isFinite(Number(data.progression)))) {
+        throw new Error('Respons API Akinator tidak memiliki pertanyaan atau progres yang valid.')
+      }
+      aki.answers.pop()
+      aki.won = won
+      aki.guess = guess
+      if (aki.won) return await sendGuess(sock, m, aki, usedPrefix, command)
+      aki.question = data.question
+      aki.progression = Number(data.progression)
       return await sendQuestion(sock, m, aki, usedPrefix, command)
     } catch (error) {
-      console.error('[AKINATOR] Gagal kembali ke pertanyaan sebelumnya:', error)
-      return sock.sendMessage(m.chat, {
-        text: '⚠️ Pertanyaan sebelumnya tidak bisa dibuka. Sesi tetap berjalan; coba jawab lagi atau ketik keluar.'
-      }, { quoted: fkontak })
+      console.error('[AKINATOR] Gagal kembali ke pertanyaan sebelumnya:', error.message)
+      return sock.sendMessage(m.chat, { text: `⚠️ ${error.message}` }, { quoted: fkontak })
     }
   }
 
@@ -290,25 +339,29 @@ const handler = async (m, { sock, args, usedPrefix, command }) => {
   }
 
   try {
-    await aki.answer(answer)
-
-    if (aki.won) {
-      await sendGuess(sock, m, aki, usedPrefix, command)
-    } else if (aki.ko) {
-      await sock.sendMessage(m.chat, {
-        text: '🤔 Akinator belum bisa menebak tokohmu. Permainan diakhiri, coba mulai lagi!'
-      }, { quoted: fkontak })
-      delete sock.akinator[m.sender]
-      if (user?.akinator) user.akinator.sesi = false
-    } else {
-      await sendQuestion(sock, m, aki, usedPrefix, command)
+    const data = await requestAkinator({
+      action: 'answer',
+      sessionId: aki.sessionId,
+      answer
+    })
+    const won = Boolean(data.win)
+    const guess = won ? getGuess(data) : null
+    if (!won && (typeof data.question !== 'string' || !Number.isFinite(Number(data.progression)))) {
+      throw new Error('Respons API Akinator tidak memiliki pertanyaan atau progres yang valid.')
     }
+    aki.answers.push(answer)
+    aki.won = won
+    aki.guess = guess
+    if (won) {
+      return await sendGuess(sock, m, aki, usedPrefix, command)
+    }
+    aki.question = data.question
+    aki.progression = Number(data.progression)
+    return await sendQuestion(sock, m, aki, usedPrefix, command)
   } catch (error) {
-    console.error('[AKINATOR] Gagal memproses jawaban:', error)
-    delete sock.akinator[m.sender]
-    if (user?.akinator) user.akinator.sesi = false
+    console.error('[AKINATOR] Gagal memproses jawaban:', error.message)
     return sock.sendMessage(m.chat, {
-      text: '⚠️ Terjadi kendala saat menghubungi Akinator. Permainan diakhiri; silakan mulai sesi baru.'
+      text: `⚠️ ${error.message}\nSesi tetap tersimpan; coba lagi atau ketik keluar.`
     }, { quoted: fkontak })
   }
 }

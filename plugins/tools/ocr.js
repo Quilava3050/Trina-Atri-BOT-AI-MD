@@ -1,7 +1,11 @@
 const handler = async (m, { sock, text, command, reply }) => {
 
  try {
- const q = m.quoted ? m.quoted : m
+ const currentMedia = m.msg || m.message?.imageMessage || m
+ const currentMime = (currentMedia || {}).mimetype || ""
+ const currentType = m.mtype || m.mediaType || ""
+ const currentIsImage = currentType === "imageMessage" || /image/i.test(currentMime)
+ const q = currentIsImage ? m : m.quoted ? m.quoted : m
  const mime =
  (q.msg || q).mimetype ||
  q.mimetype ||

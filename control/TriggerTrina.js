@@ -37,6 +37,36 @@ const sharedConversationMap = new Map();
 const MAX_SHARED_CONVERSATION_TURNS = 12;
 const lastCharacterMap = new Map();
 const conversationSessionMap = new Map();
+const recentSongSelections = new Map();
+const pendingMusicOffers = new Map();
+const MUSIC_OFFER_TTL = 2 * 60 * 1000;
+const getConversationScope = () => "global";
+const getCurrentJakartaTime = () => {
+   const parts = new Intl.DateTimeFormat("id-ID", {
+      timeZone: "Asia/Jakarta",
+      weekday: "long",
+      year: "numeric",
+      month: "long",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hourCycle: "h23"
+   }).formatToParts(new Date());
+   const values = Object.fromEntries(parts.map(({ type, value }) => [type, value]));
+   const hour = Number(values.hour);
+   const greetingPeriod = hour >= 5 && hour < 11
+      ? "pagi"
+      : hour < 15
+         ? "siang"
+         : hour < 18
+            ? "sore"
+            : "malam";
+   return {
+      formatted: `${values.weekday}, ${values.day} ${values.month} ${values.year}, pukul ${values.hour}.${values.minute}.${values.second}`,
+      greetingPeriod
+   };
+};
 const PROJECT_ROOT = process.cwd();
 const fileOperationMap = new Map();
 const MAX_FILE_SEARCH_RESULTS = 20;
@@ -881,24 +911,50 @@ const handleFileAssistant = async (m, sock, character, request, body) => {
    return true;
 };
 
-const getConversationHistory = (chat) => sharedConversationMap.get(chat) || [];
+const getConversationHistory = chat => sharedConversationMap.get(getConversationScope(chat)) || [];
 
 const addConversationTurn = (chat, speaker, text) => {
    const content = String(text || "").trim();
    if (!chat || !content) return;
 
+   const scope = getConversationScope(chat);
    const history = getConversationHistory(chat);
    history.push({ speaker, content });
    if (history.length > MAX_SHARED_CONVERSATION_TURNS) {
       history.splice(0, history.length - MAX_SHARED_CONVERSATION_TURNS);
    }
-   sharedConversationMap.set(chat, history);
+   sharedConversationMap.set(scope, history);
 };
 
 const formatConversationHistory = (chat) => {
    const history = getConversationHistory(chat);
    if (!history.length) return "";
    return history.map(turn => `${turn.speaker}: ${turn.content}`).join("\n");
+};
+
+const readMusicCatalog = () => {
+   const catalogPath = path.join(PROJECT_ROOT, "data", "listsong.json");
+   const catalog = JSON.parse(fs.readFileSync(catalogPath, "utf8"));
+   return Object.fromEntries(["owner", "trina", "atri"].map(category => {
+      if (!Array.isArray(catalog[category])) {
+         throw new Error(`Kategori "${category}" tidak tersedia dalam daftar lagu.`);
+      }
+      return [
+         category,
+         catalog[category].map(song => String(song || "").trim()).filter(Boolean)
+      ];
+   }));
+};
+
+const formatMusicCatalogContext = () => {
+   const catalog = readMusicCatalog();
+   return [
+      "Daftar lagu favorit yang diketahui dalam percakapan:",
+      `Qila: ${catalog.owner.join("; ") || "belum ada lagu"}`,
+      `Trina: ${catalog.trina.join("; ") || "belum ada lagu"}`,
+      `Atri: ${catalog.atri.join("; ") || "belum ada lagu"}`,
+      "Gunakan daftar ini sebagai preferensi musik yang benar. Jangan mengaku menyukai lagu di luar daftar kecuali pengguna menyatakannya."
+   ].join("\n");
 };
 
 const requestCharacterApi = async (
@@ -912,17 +968,34 @@ const requestCharacterApi = async (
    const isAtri = character === "atri";
    const owner = Array.isArray(global.owner) ? global.owner[0] : global.owner;
    const ownerSessionId = String(owner || "owner").replace(/[^0-9]/g, "") || "owner";
+   const conversationScope = getConversationScope();
+   const jakartaTime = getCurrentJakartaTime();
+   let musicCatalogContext;
+   try {
+      musicCatalogContext = formatMusicCatalogContext();
+   } catch (error) {
+      console.error("[TRIGGERTRINA] Gagal membaca daftar preferensi musik:", error);
+      musicCatalogContext = "Daftar preferensi musik tidak tersedia; jangan menebak lagu favorit.";
+   }
+   const currentTimeContext = [
+      `Waktu lokal Jakarta saat ini: ${jakartaTime.formatted} WIB; periode sapaan yang sesuai: ${jakartaTime.greetingPeriod}.`,
+      "Gunakan fakta waktu ini bukan hanya untuk pertanyaan jam atau tanggal, tetapi juga saat membalas salam dan menyebut waktu dalam percakapan.",
+      "Jangan sekadar meniru salam atau klaim waktu dari pengguna jika bertentangan dengan waktu lokal saat ini. Balas dengan salam yang sesuai secara natural dan tetap ramah.",
+      "Jika jawaban sebelumnya keliru menyebut waktu, koreksi dengan santai; jangan mempertahankannya demi konsistensi."
+   ].join(" ");
    const params = {
       q: [
          conversationContext
             ? `${query}\n\nKonteks percakapan sebelumnya:\n${conversationContext}`
             : query,
+         musicCatalogContext,
+         currentTimeContext,
          dialogueInstruction
       ].filter(Boolean).join("\n\n"),
       name: isAtri ? "Atri" : "Trina",
       personality: isAtri ? ATRI_PERSONALITY : TRINA_PERSONALITY,
       owner: global.ownerName || "Owner",
-      sessionId: `owner_${ownerSessionId}_${chat.replace(/[^a-zA-Z0-9]/g, "_")}_${getConversationSession(chat)}_${character}`,
+      sessionId: `owner_${ownerSessionId}_${conversationScope.replace(/[^a-zA-Z0-9]/g, "_")}_${getConversationSession(chat)}_${character}`,
       isSticker: "false",
       audio: "false",
       audioChance: "0"
@@ -996,29 +1069,32 @@ export async function runInitiativeConversation(sock, chat, opener, topic) {
 
 const clearConversation = chat => {
    if (!chat) return 0;
+   const scope = getConversationScope();
    const removedTurns = getConversationHistory(chat).length;
-   sharedConversationMap.delete(chat);
-   lastCharacterMap.delete(chat);
-   conversationSessionMap.set(chat, `${Date.now()}_${Math.random().toString(36).slice(2, 10)}`);
-   for (const key of characterMessageMap.keys()) {
-      if (key.startsWith(`${chat}:`)) characterMessageMap.delete(key);
-   }
+   sharedConversationMap.delete(scope);
+   lastCharacterMap.delete(scope);
+   pendingMusicOffers.clear();
+   conversationSessionMap.set(scope, `${Date.now()}_${Math.random().toString(36).slice(2, 10)}`);
+   characterMessageMap.clear();
    return removedTurns;
 };
 
-const getConversationSession = chat => {
-   if (!conversationSessionMap.has(chat)) {
-      conversationSessionMap.set(chat, `${Date.now()}_${Math.random().toString(36).slice(2, 10)}`);
+const getConversationSession = () => {
+   const scope = getConversationScope();
+   if (!conversationSessionMap.has(scope)) {
+      conversationSessionMap.set(scope, `${Date.now()}_${Math.random().toString(36).slice(2, 10)}`);
    }
-   return conversationSessionMap.get(chat);
+   return conversationSessionMap.get(scope);
 };
 
 const getConversationStatus = chat => {
+   const scope = getConversationScope();
    const history = getConversationHistory(chat);
-   const session = conversationSessionMap.get(chat);
-   const character = lastCharacterMap.get(chat) || "trina";
+   const session = conversationSessionMap.get(scope);
+   const character = lastCharacterMap.get(scope) || "trina";
    return [
       `Chat: ${chat}`,
+      "Cakupan sesi: semua chat private dan grup",
       `Karakter terakhir: ${character === "atri" ? "Atri" : "Trina"}`,
       `Konteks tersimpan: ${history.length} turn`,
       `Sesi AI: ${session ? "aktif" : "belum dibuat"}`,
@@ -1083,6 +1159,319 @@ const getReplyCharacter = (m) => {
    return null;
 };
 
+const isAudioVideoMessage = message => {
+   if (!message) return false;
+   const type = message.mtype || message.mediaType || "";
+   const media = message.msg || message.message?.audioMessage || message.message?.videoMessage || message;
+   const mime = String(media.mimetype || "");
+   return /audio|video/i.test(type) || /^(audio|video)\//i.test(mime);
+};
+
+const getTriggerToolRequest = (body, { hasImage, hasAudioVideo, quotedText, replyCharacter }) => {
+   const originalQuery = String(body || "").trim();
+   const addressedCharacters = [];
+   const addressedBoth = /^\s*(?:(?:hai|hey)\s+)?(?:kalian|klian)\b/i.test(originalQuery) ||
+      /^\s*(?:(?:hai|hey)\s+)?(?:trina\s*(?:,?\s*(?:(?:dan|&)\s*)?)atri|atri\s*(?:,?\s*(?:(?:dan|&)\s*)?)trina)\b/i.test(originalQuery);
+   if (/^\s*(?:(?:hai|hey)\s+)?trina\b/i.test(originalQuery)) addressedCharacters.push("trina");
+   if (/^\s*(?:(?:hai|hey)\s+)?atri\b/i.test(originalQuery)) addressedCharacters.push("atri");
+   const query = originalQuery
+      .replace(/^\s*(?:(?:hai|hey)\s+)?(?:(?:trina\s*(?:,?\s*(?:(?:dan|&)\s*)?)atri|atri\s*(?:,?\s*(?:(?:dan|&)\s*)?)trina)|kalian|klian|trina|atri)\b[,!:]?\s*/i, "")
+      .trim();
+
+   const musicQuery = query.replace(
+      /^(?:(?:duh|aduh|aku|gue|saya|lagi|bosen|bosan|jenuh|gabut|mau|ingin|pengen|pengin|tolong|iya|ya|boleh|oke|ok|gas|gaskeun|ayo|deh|dong)\b[\s,!?]*)+/i,
+      ""
+   );
+   const musicRequest = musicQuery.match(/^(?:putar(?:kan|in)?|setel(?:kan|in)?|mainkan|play|cari(?:kan|in)?|temukan)\s+(?:(?:musik|lagu)\s+)?(.+?)[?.!]*$/i);
+   if (musicRequest) {
+      const requestedMusic = musicRequest[1].trim().replace(/\s+(?:dong|ya|please)$/i, "");
+      const normalizedMusic = requestedMusic.toLowerCase().replace(/\s+/g, " ");
+      const categoryMatch = normalizedMusic.match(
+         /^(?:lagu\s+)?favorit(?:ku|saya|aku|gue|gua|mu|nya)?(?:\s+(?:ku|saya|aku|gue|gua|mu|nya))?(?:\s+(?:milik\s+)?(ku|saya|aku|gue|gua|trina|atri|kalian|mereka))?$/
+      );
+      if (categoryMatch) {
+         const ownership = categoryMatch[1];
+         let category;
+         if (["ku", "saya", "aku", "gue", "gua"].includes(ownership) ||
+             /favorit(?:ku|saya|aku|gue|gua)\b/.test(normalizedMusic)) {
+            category = "owner";
+         } else if (ownership === "trina" || ownership === "atri") {
+            category = ownership;
+         } else if (ownership === "kalian" || ownership === "mereka" || addressedBoth) {
+            category = "characters";
+         } else if (normalizedMusic.includes("mu")) {
+            category = addressedBoth
+               ? "characters"
+               : addressedCharacters[0] || replyCharacter || "trina";
+         } else if (addressedBoth) {
+            category = "characters";
+         } else {
+            category = addressedCharacters[0] || "owner";
+         }
+         return { type: "playFavorite", category };
+      }
+
+      const explicitFavorite = normalizedMusic.match(/^favorit\s+(ku|saya|aku|gue|gua|trina|atri|kalian|mereka)$/);
+      if (explicitFavorite) {
+         const ownership = explicitFavorite[1];
+         return {
+            type: "playFavorite",
+            category: ["ku", "saya", "aku", "gue", "gua"].includes(ownership)
+               ? "owner"
+               : ["trina", "atri"].includes(ownership)
+                  ? ownership
+                  : "characters"
+         };
+      }
+
+      const searchQuery = requestedMusic.replace(/^(?:lagu|musik)\s+/i, "").trim();
+      if (searchQuery) return { type: "playTrack", query: searchQuery };
+   }
+
+   const weatherMatch = query.match(
+      /^(?:(?:tolong|bisa)\s+)?(?:(?:cek|lihat|prakiraan|bagaimana|gimana)\s+)*(?:info\s+)?cuaca(?:\s+(?:di|untuk))?\s+(.+?)[?.!]*$/i
+   );
+   if (weatherMatch) {
+      const location = weatherMatch[1].replace(/\s+(?:dong|ya)$/i, "").trim();
+      if (location) return { type: "weather", text: location };
+   }
+
+   const translateMatch = query.match(
+      /^(?:terjemahkan|translate|alihbahasakan)(?:\s+teks)?\s+(.+?)\s+(?:ke|into|to)\s+(?:bahasa\s+)?([a-z-]+)[?.!]*$/i
+   );
+   const translateReplyMatch = query.match(
+      /^(?:terjemahkan|translate|alihbahasakan)\s+(?:(?:teks|ini)\s+)?(?:ke|into|to)\s+(?:bahasa\s+)?([a-z-]+)[?.!]*$/i
+   );
+   if (translateMatch || translateReplyMatch) {
+      const language = (translateMatch ? translateMatch[2] : translateReplyMatch[1]).toLowerCase();
+      const languageCodes = {
+         arab: "ar",
+         arabic: "ar",
+         chinese: "zh-CN",
+         dutch: "nl",
+         english: "en",
+         french: "fr",
+         german: "de",
+         hindi: "hi",
+         inggris: "en",
+         indonesia: "id",
+         indonesian: "id",
+         italian: "it",
+         japanese: "ja",
+         jepang: "ja",
+         korean: "ko",
+         korea: "ko",
+         mandarin: "zh-CN",
+         portugis: "pt",
+         portuguese: "pt",
+         prancis: "fr",
+         rusia: "ru",
+         russian: "ru",
+         spanish: "es",
+         spanyol: "es",
+         thai: "th",
+         thailand: "th",
+         turkish: "tr",
+         turki: "tr",
+         vietnamese: "vi"
+      };
+      const languageCode = languageCodes[language] || language;
+      if (/^[a-z]{2}(?:-[a-z]{2})?$/i.test(languageCode)) {
+         const text = translateMatch
+            ? translateMatch[1].trim()
+            : String(quotedText || "").trim();
+         if (text) return { type: "translate", language: languageCode, text };
+      }
+   }
+
+   if (hasImage && /\b(?:ocr|baca(?:kan)?(?:\s+(?:teks|tulisan))?|ambil\s+(?:teks|tulisan)(?:nya)?)\b/i.test(query)) {
+      return { type: "ocr" };
+   }
+
+   if (hasAudioVideo && /\b(?:lagu\s+apa(?:\s+ini)?|ini\s+lagu\s+apa|judul\s+lagu\s+apa|musik\s+apa(?:\s+ini)?|kenali\s+lagu|identifikasi\s+lagu|tebak\s+lagu|whatmusic|whatsong)\b/i.test(query)) {
+      return { type: "whatmusic" };
+   }
+
+   return null;
+};
+
+const runTriggerTool = async (request, m, sock, characters = ["trina"]) => {
+   const usedPrefix = global.prefix
+      ? Array.isArray(global.prefix) ? global.prefix[0] : global.prefix
+      : ".";
+   const reply = text => m.reply(text);
+
+   if (request.type === "weather") {
+      const { default: handler } = await import("../plugins/info/cuaca.js");
+      return handler(m, { sock, text: request.text, usedPrefix, command: "cuaca" });
+   }
+
+   if (request.type === "translate") {
+      const { default: handler } = await import("../plugins/tools/translate.js");
+      return handler(m, {
+         sock,
+         args: [request.language, ...request.text.split(/\s+/)],
+         usedPrefix,
+         command: "translate"
+      });
+   }
+
+   if (request.type === "ocr") {
+      const { default: handler } = await import("../plugins/tools/ocr.js");
+      return handler(m, { sock, text: "", command: "ocr", reply });
+   }
+
+   if (request.type === "whatmusic") {
+      const { default: handler } = await import("../plugins/tools/whatmusic.js");
+      return handler(m, { sock, conn: sock, args: [], usedPrefix, command: "whatmusic" });
+   }
+
+   if (request.type === "playFavorite" || request.type === "playTrack") {
+      let progress;
+      let audioSent = false;
+      let selectedTitle = request.query || "";
+      try {
+         const { resolveYoutubeVideo, downloadYoutubeAudio } = await import("./youtube-audio.js");
+         let searchQuery = request.query;
+         let selectionSource = "permintaan lagu manual";
+         let catalog;
+         let selectedCategory;
+
+         if (request.type === "playFavorite") {
+            catalog = readMusicCatalog();
+            const categories = request.category === "characters"
+               ? ["trina", "atri"]
+               : [request.category];
+            const songs = categories.flatMap(category => catalog[category] || []);
+
+            if (!songs.length) {
+               return m.reply("Daftar lagu untuk pilihan itu masih kosong.");
+            }
+
+            const selectionKey = categories.join("+");
+            const recent = recentSongSelections.get(selectionKey) || new Set();
+            let availableSongs = songs.filter(song => !recent.has(song));
+            if (!availableSongs.length) {
+               recent.clear();
+               availableSongs = songs;
+            }
+            searchQuery = availableSongs[Math.floor(Math.random() * availableSongs.length)];
+            selectedCategory = categories.find(category => catalog[category].includes(searchQuery));
+            selectionSource = selectedCategory === "owner"
+               ? "daftar lagu favorit Qila"
+               : selectedCategory
+                  ? `daftar lagu favorit ${selectedCategory === "trina" ? "Trina" : "Atri"}`
+                  : selectionSource;
+         }
+
+         const speakerNames = characters.map(character => character === "atri" ? "Atri" : "Trina");
+         const speakerLabel = speakerNames.length > 1
+            ? `${speakerNames.slice(0, -1).join(", ")} dan ${speakerNames[speakerNames.length - 1]}`
+            : speakerNames[0];
+         progress = await createPlainProgress(
+            sock,
+            m.chat,
+            m,
+            `${speakerLabel} lagi mencari "${searchQuery}"...`
+         );
+
+         const video = await resolveYoutubeVideo(searchQuery);
+         selectedTitle = video.title || searchQuery;
+         await updatePlainProgress(progress, `${speakerLabel} menemukan "${video.title}". Lagi menyiapkan audionya...`);
+         const audio = await downloadYoutubeAudio(video);
+         const fileName = String(video.title || searchQuery)
+            .replace(/[\\/:*?"<>|]+/g, "")
+            .slice(0, 100) || "audio";
+
+         await updatePlainProgress(progress, `Mengirim audio "${video.title || searchQuery}"...`);
+         await sock.sendMessage(m.chat, {
+            audio: audio.buffer,
+            mimetype: "audio/mpeg",
+            fileName: `${fileName}.mp3`,
+            ptt: false
+         }, { quoted: m });
+         audioSent = true;
+         if (request.type === "playFavorite") {
+            const selectionKey = request.category === "characters"
+               ? "trina+atri"
+               : request.category;
+            const recent = recentSongSelections.get(selectionKey) || new Set();
+            recent.add(searchQuery);
+            recentSongSelections.set(selectionKey, recent);
+         }
+
+         addConversationTurn(
+            m.chat,
+            "Owner",
+            `Meminta lagu "${searchQuery}" dari ${selectionSource}. Audio yang dipilih: "${video.title || searchQuery}".`
+         );
+         for (let index = 0; index < characters.length; index++) {
+            const character = characters[index];
+            const characterName = character === "atri" ? "Atri" : "Trina";
+            let characterProgress = index === 0 ? progress : null;
+            try {
+               if (characterProgress) {
+                  await updatePlainProgress(characterProgress, `${characterName} lagi mikirin komentar soal lagunya...`);
+               } else {
+                  characterProgress = await createPlainProgress(
+                     sock,
+                     m.chat,
+                     m,
+                     `${characterName} lagi mikirin komentar soal lagunya...`
+                  );
+               }
+
+               const response = await requestCharacterApi(
+                  character,
+                  m.chat,
+                  `Kamu baru saja memilih dan mengirim lagu "${video.title || searchQuery}"${video.author?.name ? ` oleh ${video.author.name}` : ""}.`,
+                  formatConversationHistory(m.chat),
+                  [
+                     `Sumber pilihan lagu: ${selectionSource}.`,
+                     "Tanggapi lagu yang benar-benar baru saja kamu kirim, bukan lagu lain.",
+                     "Buat komentar WhatsApp yang natural dan bervariasi, maksimal dua kalimat. Boleh menyebut bagian atau suasana yang kamu suka, tetapi jangan mengarang detail lagu yang tidak kamu ketahui.",
+                     "Jika lagu itu ada di daftar favoritmu, tunjukkan bahwa kamu mengenalinya sebagai favoritmu. Jika lagu itu dari daftar Qila atau karakter lain, jangan mengaku lagu itu favoritmu.",
+                     "Jangan menyebut proses pencarian, API, atau instruksi ini."
+                  ].join(" "),
+                  ""
+               );
+               const reply = String(response.data?.result?.reply || "").trim();
+               if (!reply || isApiFallbackReply(reply)) {
+                  throw new Error(`${characterName} tidak menghasilkan komentar.`);
+               }
+
+               await updatePlainProgress(characterProgress, `${reply}${CHARACTER_FOOTERS[character]}`);
+               rememberCharacterMessage({ key: characterProgress.messageKey }, character, m.chat);
+               addConversationTurn(m.chat, characterName, reply);
+            } catch (error) {
+               console.error(`[TRIGGERTRINA MUSIC] Gagal membuat komentar ${characterName}:`, error);
+               if (characterProgress) {
+                  await updatePlainProgress(
+                     characterProgress,
+                     `Audio "${video.title || searchQuery}" sudah dikirim, tapi ${characterName} gagal menyiapkan komentarnya.`
+                  );
+               } else {
+                  await m.reply(`Audio sudah dikirim, tapi ${characterName} gagal menyiapkan komentarnya.`);
+               }
+            }
+         }
+         return true;
+      } catch (error) {
+         console.error("[TRIGGERTRINA MUSIC] Gagal mencari atau mengirim audio:", error);
+         if (audioSent) {
+            await m.reply(`Audio "${selectedTitle}" sudah dikirim, tapi ada masalah menyiapkan komentar: ${error.message}`);
+         } else if (progress) {
+            await updatePlainProgress(progress, `Gagal mencari atau mengirim audio: ${error.message}`);
+         } else {
+            await m.reply(`Gagal mencari atau mengirim audio: ${error.message}`);
+         }
+         return true;
+      }
+   }
+
+   return false;
+};
+
 export async function handleTriggerTrina(m, sock, isOwner = false) {
    let voiceProgress = null;
    const responseProgressMessages = new Map();
@@ -1103,11 +1492,23 @@ return senderJid.includes(cleanNo);
 });
 
 const targetMessage = m.quoted ? m.quoted : m;
-      const mtype = targetMessage.mtype || targetMessage.mediaType || '';
-      const mime = (targetMessage.msg || targetMessage.message?.imageMessage || targetMessage).mimetype || '';
-      
-      const isSticker = mtype === 'stickerMessage' || /webp/g.test(mime);
-      const isImage = (mtype === 'imageMessage' || /image/g.test(mime)) && !isSticker;
+const currentMtype = m.mtype || m.mediaType || '';
+const currentMedia = m.msg || m.message?.imageMessage || m.message?.audioMessage || m.message?.videoMessage || m;
+const currentMime = String(currentMedia.mimetype || '');
+const currentIsImage = (currentMtype === 'imageMessage' || /image/i.test(currentMime)) &&
+   currentMtype !== 'stickerMessage' && !/webp/i.test(currentMime);
+const currentIsAudioVideo = isAudioVideoMessage(m);
+const quotedMtype = targetMessage.mtype || targetMessage.mediaType || '';
+const quotedMime = (targetMessage.msg || targetMessage.message?.imageMessage || targetMessage).mimetype || '';
+const quotedIsImage = targetMessage !== m &&
+   (quotedMtype === 'imageMessage' || /image/i.test(quotedMime)) &&
+   quotedMtype !== 'stickerMessage' && !/webp/i.test(quotedMime);
+const imageTarget = currentIsImage ? m : quotedIsImage ? targetMessage : null;
+const mediaTarget = imageTarget || (currentIsAudioVideo ? m : targetMessage);
+const mtype = mediaTarget.mtype || mediaTarget.mediaType || '';
+const mime = (mediaTarget.msg || mediaTarget.message?.imageMessage || mediaTarget).mimetype || '';
+const isSticker = mtype === 'stickerMessage' || /webp/i.test(mime);
+const isImage = Boolean(imageTarget) && !isSticker;
 
       if (isSticker) return false;
 
@@ -1122,10 +1523,16 @@ const targetMessage = m.quoted ? m.quoted : m;
          ""
       ).trim();
 
-const audioMime = String((targetMessage.msg || targetMessage.message?.audioMessage || targetMessage).mimetype || mime);
-const isAudio = mtype === "audioMessage" || /audio\//i.test(audioMime);
+const isAudio = currentIsAudioVideo &&
+   (currentMtype === "audioMessage" || /^audio\//i.test(currentMime));
+const initialToolRequest = getTriggerToolRequest(body, {
+   hasImage: isImage,
+   hasAudioVideo: currentIsAudioVideo || isAudioVideoMessage(targetMessage),
+   quotedText: String(m.quoted?.text || m.quoted?.caption || "")
+});
+const isMusicIdentificationRequest = initialToolRequest?.type === "whatmusic";
 const isVoiceConversation = isAudio && checkIsOwner;
-if (isAudio) {
+if (isAudio && !isMusicIdentificationRequest) {
    if (!checkIsOwner) return false;
    try {
       voiceProgress = await createPlainProgress(
@@ -1134,7 +1541,7 @@ if (isAudio) {
          m,
          "🎙️ Trina sedang mendengarkan..."
       );
-      body = await transcribeVoiceCommand(targetMessage);
+      body = await transcribeVoiceCommand(m);
       await updatePlainProgress(voiceProgress, "💭 Trina sedang menyiapkan jawaban...");
    } catch (error) {
       console.error("[TRINA VOICE] Gagal transkripsi:", error);
@@ -1153,6 +1560,9 @@ if (isAudio) {
       
 const allowedKeywords = ["trina", "atri", "p", "kalian", "klian"];
 const isMentionOrKeyword = words.some(word => allowedKeywords.includes(word));
+const isCharacterNameTrigger = words.some(word =>
+   ["trina", "atri", "kalian", "klian"].includes(word)
+);
 
 const hasGambarKeyword = words.includes("gambar");
       const botIds = [
@@ -1178,25 +1588,101 @@ const hasGambarKeyword = words.includes("gambar");
             }
          })))
       );
+const isReplyToMessage = Boolean(m.quoted);
 
       const replyCharacter = isReplyToBot ? getReplyCharacter(m) : null;
-      const requestedCharacters = replyCharacter
-         ? [replyCharacter]
-         : words.includes("kalian") || words.includes("klian") ||
-           (words.includes("atri") && words.includes("trina"))
-            ? ["trina", "atri"]
-            : words.includes("atri")
-               ? ["atri"]
-               : ["trina"];
-      const explicitCharacter = words.includes("atri") ? "atri" : words.includes("trina") ? "trina" : null;
-      if (explicitCharacter) lastCharacterMap.set(m.chat, explicitCharacter);
-      else if (replyCharacter) lastCharacterMap.set(m.chat, replyCharacter);
+const isAutoImageReply = currentIsImage && isReplyToBot && !quotedIsImage;
+      const triggerToolRequest = getTriggerToolRequest(body, {
+         hasImage: isImage,
+         hasAudioVideo: currentIsAudioVideo || isAudioVideoMessage(targetMessage),
+         quotedText: String(m.quoted?.text || m.quoted?.caption || ""),
+         replyCharacter
+      });
+const isBoredomMusicOffer = Boolean(
+   isReplyToBot &&
+   !triggerToolRequest &&
+   /\b(?:bosen|bosan|jenuh|gabut|bored|boring)\b/i.test(body)
+);
+const boredomCharacter = replyCharacter ||
+   lastCharacterMap.get(getConversationScope(m.chat)) ||
+   "trina";
+const requestBothCharacters = words.includes("kalian") || words.includes("klian") ||
+   (words.includes("atri") && words.includes("trina"));
+const requestedCharacters = isBoredomMusicOffer
+   ? [boredomCharacter]
+   : requestBothCharacters
+   ? ["trina", "atri"]
+   : replyCharacter
+      ? [replyCharacter]
+      : words.includes("atri")
+         ? ["atri"]
+         : ["trina"];
+const explicitCharacter = requestBothCharacters
+   ? null
+   : words.includes("atri")
+      ? "atri"
+      : words.includes("trina")
+         ? "trina"
+         : null;
+      if (explicitCharacter) lastCharacterMap.set(getConversationScope(m.chat), explicitCharacter);
+      else if (replyCharacter) lastCharacterMap.set(getConversationScope(m.chat), replyCharacter);
 
       // ===================================================
 // KONDISI 1: ATURAN USER BIASA (NON-OWNER)
 // ===================================================
 if (!checkIsOwner) {
 return false;
+}
+
+const musicOfferKey = String(m.chat || "");
+const pendingMusicOffer = pendingMusicOffers.get(musicOfferKey);
+if (pendingMusicOffer && pendingMusicOffer.expiresAt <= Date.now()) {
+   pendingMusicOffers.delete(musicOfferKey);
+} else if (
+   pendingMusicOffer &&
+   isReplyToBot &&
+   Boolean(m.quoted)
+) {
+   const confirmationText = body.toLowerCase()
+      .replace(/[^a-z0-9\s]/g, " ")
+      .replace(/\b(?:trina|atri|dong|deh|saja|aja|sekarang|aku|gue|saya)\b/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+   const affirmativeWords = new Set([
+      "iya", "ya", "boleh", "oke", "ok", "gas", "gaskeun", "mau", "ayo",
+      "putar", "putarin", "setel", "setelin", "dengerin"
+   ]);
+   const confirmationTokens = confirmationText.split(" ").filter(Boolean);
+   const isMusicConfirmation = confirmationTokens.length > 0 &&
+      confirmationTokens.every(word => affirmativeWords.has(word));
+
+   if (isMusicConfirmation) {
+      pendingMusicOffers.delete(musicOfferKey);
+      console.info("[TRIGGERTRINA MUSIC] Tawaran dikonfirmasi", {
+         character: pendingMusicOffer.character
+      });
+      const request = ["playFavorite", "playTrack"].includes(triggerToolRequest?.type)
+         ? triggerToolRequest
+         : { type: "playFavorite", category: pendingMusicOffer.character };
+      return await runTriggerTool(
+         request,
+         m,
+         sock,
+         ["playFavorite", "playTrack"].includes(request.type)
+            ? requestedCharacters
+            : [pendingMusicOffer.character]
+      );
+   }
+
+   if (/\b(?:nggak|enggak|tidak|gak|ga|batal|jangan)\b/i.test(body)) {
+      pendingMusicOffers.delete(musicOfferKey);
+      await m.reply("Oke, nggak kuputar dulu.");
+      return true;
+   }
+}
+
+if (["playFavorite", "playTrack"].includes(triggerToolRequest?.type)) {
+   pendingMusicOffers.delete(musicOfferKey);
 }
 
 const fileRequestPattern = /\b(ambilkan|ambil|grap|unduh|baca|lihat|cek|check|tampilkan|tunjukkan|hapus|hapuskan|delete|buang|list)\b\s+[\w./\\-]+(?:\s+[\w./\\-]+)*\s*$/i;
@@ -1252,14 +1738,14 @@ if (isDeveloperRequest) {
    const handled = await handleDeveloperAssistant(
       { ...m, body },
       sock,
-      explicitCharacter || lastCharacterMap.get(m.chat) || "trina",
+      explicitCharacter || lastCharacterMap.get(getConversationScope(m.chat)) || "trina",
       developerBody
    );
    if (handled) return true;
    if (isDeleteFileRequest || isSlashFileRequest) {
       const fileRequest = parseFileRequest(developerBody);
       if (fileRequest) {
-         const character = explicitCharacter || lastCharacterMap.get(m.chat) || "trina";
+         const character = explicitCharacter || lastCharacterMap.get(getConversationScope(m.chat)) || "trina";
          return await handleFileAssistant(
             { ...m, body: developerBody },
             sock,
@@ -1276,7 +1762,7 @@ if (isDeveloperRequest) {
 }
 if (isFileConfirmation) {
 const fileRequest = parseFileRequest(body);
-   const character = explicitCharacter || lastCharacterMap.get(m.chat) || "trina";
+   const character = explicitCharacter || lastCharacterMap.get(getConversationScope(m.chat)) || "trina";
    return await handleFileAssistant(
       { ...m, body },
       sock,
@@ -1289,22 +1775,48 @@ const fileRequest = parseFileRequest(body);
 // ===================================================
       // KONDISI 2: ATURAN KHUSUS OWNER
       // ===================================================
-      if (isImage && !hasGambarKeyword) {
+      if (isImage && !hasGambarKeyword && !isAutoImageReply && triggerToolRequest?.type !== "ocr") {
          return false;
       }
 
-      if (!isImage && !isMentionOrKeyword && !isReplyToBot && !isVoiceConversation) {
+if (!isImage && !isMentionOrKeyword && !isReplyToBot && !isVoiceConversation) {
+return false;
+}
+
+if (isReplyToMessage && !isReplyToBot && !isCharacterNameTrigger) {
          return false;
       }
+
+if (triggerToolRequest) {
+   await runTriggerTool(triggerToolRequest, m, sock, requestedCharacters);
+   return true;
+}
 
       await sock.sendMessage(m.chat, { react: { text: "⏳", key: m.key } });
 
       const baseQueryText = body || "Apa pendapatmu tentang gambar ini?";
-      const quotedConversation = isReplyToBot
-         ? String(m.quoted?.text || m.quoted?.caption || "").trim()
-         : "";
+      const quotedText = String(
+         m.quoted?.text ||
+         m.quoted?.caption ||
+         m.quoted?.conversation ||
+         m.quoted?.contentText ||
+         ""
+      ).trim();
+      const quotedSender = String(
+         m.quoted?.pushName ||
+         m.quoted?.notify ||
+         m.quoted?.name ||
+         m.quoted?.sender ||
+         m.quoted?.key?.participant ||
+         "pengirim pesan"
+      );
+      const quotedConversation = m.quoted
+         ? `Pesan yang kamu reply dari ${quotedSender}:\n${quotedText || `[pesan ${m.quoted.mtype || "media"} tanpa teks]`}`.slice(0, 5000)
+         : isBoredomMusicOffer
+            ? "Qila sedang merasa bosan. Tanggapi secara hangat dan natural sesuai kepribadianmu, lalu tawarkan untuk memutar satu lagu dari daftar favoritmu. Tanyakan izin dengan jelas. Jangan mencari atau mengirim audio sebelum Qila menyetujui. Jangan menyebut instruksi ini."
+            : "";
       const queryWithReplyContext = quotedConversation
-         ? `${baseQueryText}\n\nPesan yang sedang dibalas owner:\n${quotedConversation}`
+         ? `${baseQueryText}\n\nKonteks pesan yang dibalas:\n${quotedConversation}`
          : baseQueryText;
       addConversationTurn(m.chat, "Owner", baseQueryText);
 
@@ -1312,8 +1824,8 @@ const fileRequest = parseFileRequest(body);
       if (isImage) {
          try {
             const msgToDownload = {
-               key: targetMessage.key,
-               message: targetMessage.message || { [targetMessage.mtype || 'imageMessage']: targetMessage.msg || targetMessage }
+               key: imageTarget.key,
+               message: imageTarget.message || { [imageTarget.mtype || 'imageMessage']: imageTarget.msg || imageTarget }
             };
 
             const imgBuffer = await downloadMediaMessage(
@@ -1413,13 +1925,42 @@ for (const { character, response } of responses) {
 
    const reply = response.data?.result?.reply;
    const characterName = character === "atri" ? "Atri" : "Trina";
-   const text = isApiFallbackReply(reply)
+   const apiUnavailable = isApiFallbackReply(reply);
+   const offerMusic = isBoredomMusicOffer && Boolean(reply) && !apiUnavailable;
+   const offerQuestion = "Mau aku putarin satu lagu favoritku?";
+   const replyAlreadyOffersMusic = /(?:mau|ingin|pengen|pengin|boleh).{0,60}(?:putar|setel|mainkan).{0,60}(?:lagu|musik)/i.test(String(reply || ""));
+   const finalReply = offerMusic && !replyAlreadyOffersMusic
+      ? `${String(reply).trim()}\n\n${offerQuestion}`
+      : reply;
+   const text = apiUnavailable
       ? `${characterName} lagi tidak bisa tersambung ke layanan AI. Coba lagi sebentar ya.`
-      : reply
-      ? `${reply}${CHARACTER_FOOTERS[character]}`
+      : finalReply
+      ? `${finalReply}${CHARACTER_FOOTERS[character]}`
       : `${characterName} tidak mendapatkan jawaban dari API.`;
 
    await updatePlainProgress(progress, text);
+   if (offerMusic) {
+      const offerMessageId = progress.messageKey?.id;
+      if (!offerMessageId) {
+         console.warn("[TRIGGERTRINA MUSIC] Pesan tawaran tidak memiliki ID; konfirmasi tetap aktif sampai kedaluwarsa.");
+      }
+      const now = Date.now();
+      for (const [key, offer] of pendingMusicOffers) {
+         if (offer.expiresAt <= now) pendingMusicOffers.delete(key);
+      }
+      pendingMusicOffers.set(musicOfferKey, {
+         character,
+         messageId: offerMessageId || null,
+         expiresAt: now + MUSIC_OFFER_TTL
+      });
+      console.info("[TRIGGERTRINA MUSIC] Tawaran musik disimpan", {
+         character,
+         hasMessageId: Boolean(offerMessageId)
+      });
+      while (pendingMusicOffers.size > 200) {
+         pendingMusicOffers.delete(pendingMusicOffers.keys().next().value);
+      }
+   }
 }
 } else {
    for (const [character, progress] of responseProgressMessages) {

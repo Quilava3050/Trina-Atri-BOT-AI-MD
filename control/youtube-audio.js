@@ -3,6 +3,7 @@ import yts from 'yt-search'
 
 const API_URL = 'https://api.zansxart.me/api/download/ytmp3'
 const MAX_AUDIO_BYTES = 128 * 1024 * 1024
+const MAX_TRACK_DURATION_SECONDS = 15 * 60
 const YOUTUBE_HOSTS = new Set([
   'youtu.be',
   'youtube.com',
@@ -44,7 +45,14 @@ export async function resolveYoutubeVideo(input) {
   }
 
   const result = await yts(query)
-  const video = result?.videos?.find(item => item?.url && item?.title)
+  const video = result?.videos?.find(item =>
+    item?.url &&
+    item?.title &&
+    !item.live &&
+    Number.isFinite(Number(item.seconds)) &&
+    Number(item.seconds) > 0 &&
+    Number(item.seconds) <= MAX_TRACK_DURATION_SECONDS
+  )
   if (!video) throw new Error('Video tidak ditemukan.')
   return video
 }
