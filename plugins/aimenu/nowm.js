@@ -32,8 +32,8 @@ let handler = async (m, { sock, usedPrefix, command }) => {
 
   try {
     let img = await q.download()
-    let fileName = join('./tmp', `${Date.now()}.jpg`)
-    if (!fs.existsSync('./tmp')) fs.mkdirSync('./tmp')
+    let fileName = join('./temp', `${Date.now()}.jpg`)
+    if (!fs.existsSync('./temp')) fs.mkdirSync('./temp')
     fs.writeFileSync(fileName, img)
 
     // Proses Unwatermark

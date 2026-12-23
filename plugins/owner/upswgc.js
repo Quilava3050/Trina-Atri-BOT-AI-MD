@@ -124,7 +124,7 @@ async function handleDeleteSwgc(sock, m, args, reply) {
 
 // Fungsi Konversi Audio ke Voice Note Status
 async function processAudioToVN(inputBuffer) {
-  const tempFolder = path.join(__dirname, "../temp");
+  const tempFolder = path.join(process.cwd(), "temp");
   if (!fs.existsSync(tempFolder)) fs.mkdirSync(tempFolder, { recursive: true });
 
   const id = crypto.randomUUID();
