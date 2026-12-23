@@ -13,13 +13,26 @@ let handler = async (m, { sock, args, command, usedPrefix }) => {
   try {
     await sock.sendMessage(m.chat, { react: { text: '🕒', key: m.key } })
 
-    // Panggil API BOTCAHX
-    const { data } = await axios.get('https://api.botcahx.eu.org/api/download/telesticker', {
-      params: {
-        apikey: global.btc,
-        url: inputUrl
+    // Panggil API BOTCAHX (retry kalau koneksi putus, mis. ECONNRESET)
+    let data
+    let lastErr
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        const res = await axios.get('https://api.botcahx.eu.org/api/download/telesticker', {
+          params: {
+            apikey: global.btc,
+            url: inputUrl
+          },
+          timeout: 30000
+        })
+        data = res.data
+        break
+      } catch (e) {
+        lastErr = e
+        if (attempt < 3) await new Promise(r => setTimeout(r, 2000 * attempt))
       }
-    })
+    }
+    if (!data) throw lastErr
 
     if (!data.status || !data.result || data.result.length === 0) {
       await sock.sendMessage(m.chat, { react: { text: '❌', key: m.key } })
