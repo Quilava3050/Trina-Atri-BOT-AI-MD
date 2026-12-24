@@ -2,7 +2,7 @@
 
 <img src="https://capsule-render.vercel.app/api?type=waving&color=0:0ea5e9,50:38bdf8,100:a5f3fc&height=180&section=header&text=Atri%20%26%20Trina&fontSize=52&fontColor=ffffff&animation=fadeIn&fontAlignY=38&desc=Bot%20WhatsApp%20%2B%20Discord%20teman%20ngobrol%20qila&descAlignY=58&descSize=16" width="100%" alt="Atri dan Trina"/>
 
-<img src="media/atri-sea-banner.gif" width="720" alt="Atri di tepi laut"/>
+<img src="media/vid2gif.gif" width="720" alt="Atri di tepi laut"/>
 
 <br/>
 
@@ -12,7 +12,7 @@
 
 <br/>
 
-<img src="https://img.shields.io/badge/fitur-233-0ea5e9?style=for-the-badge" alt="233 fitur"/>
+<img src="https://img.shields.io/badge/fitur-234-0ea5e9?style=for-the-badge" alt="234 fitur"/>
 <img src="https://img.shields.io/badge/kategori-15-38bdf8?style=for-the-badge" alt="15 kategori"/>
 <img src="https://img.shields.io/badge/platform-WhatsApp%20%2B%20Discord-0284c7?style=for-the-badge" alt="WhatsApp dan Discord"/>
 <img src="https://img.shields.io/badge/node-%3E%3D18-0369a1?style=for-the-badge" alt="Node 18 ke atas"/>
@@ -26,7 +26,7 @@
 Sekitar 75% sistem Trina berasal dari Atri, hanya lebih rapi. Atri kemudian dibangun ulang sampai keduanya bisa saling mengobrol.
 
 <div align="center">
-  <img src="media/atri-edit-banner.gif" width="640" alt="Atri"/>
+  <img src="media/vid2gif-1.gif" width="640" alt="Atri"/>
 </div>
 
 ## Fitur unggulan
@@ -47,7 +47,7 @@ Sekitar 75% sistem Trina berasal dari Atri, hanya lebih rapi. Atri kemudian diba
 | owner | 51 | kontrol bot, backup, update, broadcast |
 | groups | 34 | manajemen dan keamanan grup |
 | fun | 27 | game dan hiburan |
-| tools | 27 | tourl, OCR, translate, TTS |
+| tools | 28 | tourl, OCR, translate, TTS |
 | maker | 22 | stiker dan edit gambar |
 | downloader | 16 | unduh media berbagai platform |
 | asupan | 10 | konten hiburan |
@@ -59,7 +59,7 @@ Sekitar 75% sistem Trina berasal dari Atri, hanya lebih rapi. Atri kemudian diba
 | info | 5 | info bot dan pengguna |
 | search | 4 | pencarian |
 | command | 1 | perintah dasar |
-| **Total** | **233** | |
+| **Total** | **234** | |
 
 ## Menjalankan
 
@@ -89,7 +89,7 @@ Isi hanya yang dipakai. Jangan pernah commit `.env`, folder sesi/auth WhatsApp, 
 
 ```text
 control/    otak bot: handler, plugin loader, personality, github sync
-plugins/    233 fitur dalam 15 kategori, auto-reload saat berubah
+plugins/    234 fitur dalam 15 kategori, auto-reload saat berubah
 data/       data runtime dan daftar lagu
 media/      aset gambar dan animasi
 event/      event handler
