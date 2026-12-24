@@ -1,18 +1,18 @@
 <div align="center">
 
-<img src="https://capsule-render.vercel.app/api?type=waving&color=0:0ea5e9,50:38bdf8,100:a5f3fc&height=180&section=header&text=Atri%20x%20Trina&fontSize=52&fontColor=ffffff&animation=fadeIn&fontAlignY=38&desc=Bot%20WhatsApp%20dan%20Discord%2C%20teman%20ngobrol%20untuk%20anda&descAlignY=58&descSize=16" width="100%" alt="Atri dan Trina"/>
+<img src="https://capsule-render.vercel.app/api?type=waving&color=0:0ea5e9,50:38bdf8,100:a5f3fc&height=180&section=header&text=Atri%20%26%20Trina&fontSize=52&fontColor=ffffff&animation=fadeIn&fontAlignY=38&desc=Bot%20WhatsApp%20%2B%20Discord%20teman%20ngobrol%20qila&descAlignY=58&descSize=16" width="100%" alt="Atri dan Trina"/>
 
-<img src="media/vid2gif.gif" width="720" alt="Atri di tepi laut"/>
+<img src="media/atri-sea-banner.gif" width="720" alt="Atri di tepi laut"/>
 
 <br/>
 
 <a href="https://github.com/Quilava3050/Trina-Atri-BOT-AI-MD">
-  <img src="https://readme-typing-svg.demolab.com?font=Fira+Code&weight=600&size=20&duration=2600&pause=900&color=0284C7&center=true&vCenter=true&width=560&lines=234+fitur+siap+dipakai;Download+YouTube%2C+TikTok%2C+Instagram;Chat+AI+bareng+Atri+%26+Trina;Game%2C+stiker%2C+tools%2C+islami;Plugin+auto-reload%2C+tanpa+restart" alt="Fitur Atri dan Trina"/>
+  <img src="https://readme-typing-svg.demolab.com?font=Fira+Code&weight=600&size=20&duration=2600&pause=900&color=0284C7&center=true&vCenter=true&width=560&lines=233+fitur+siap+dipakai;Download+YouTube%2C+TikTok%2C+Instagram;Chat+AI+bareng+Atri+%26+Trina;Game%2C+stiker%2C+tools%2C+islami;Plugin+auto-reload%2C+tanpa+restart" alt="Fitur Atri dan Trina"/>
 </a>
 
 <br/>
 
-<img src="https://img.shields.io/badge/fitur-234-0ea5e9?style=for-the-badge" alt="234 fitur"/>
+<img src="https://img.shields.io/badge/fitur-233-0ea5e9?style=for-the-badge" alt="233 fitur"/>
 <img src="https://img.shields.io/badge/kategori-15-38bdf8?style=for-the-badge" alt="15 kategori"/>
 <img src="https://img.shields.io/badge/platform-WhatsApp%20%2B%20Discord-0284c7?style=for-the-badge" alt="WhatsApp dan Discord"/>
 <img src="https://img.shields.io/badge/node-%3E%3D18-0369a1?style=for-the-badge" alt="Node 18 ke atas"/>
@@ -21,12 +21,12 @@
 
 ## Tentang
 
-**Atri x Trina** adalah bot WhatsApp dan Discord multi-fungsi berbasis plugin dengan 234 fitur dalam 15 kategori. Bot ini menghadirkan dua personality AI, Atri yang ceria dan ekspresif serta Trina yang kalem dan elegan, dilengkapi chat AI, downloader berbagai platform, maker stiker, tools, game, fitur islami, dan manajemen grup.
+**Atri** dan adiknya **Trina** adalah bot WhatsApp (sekaligus Discord) buatan qila. Atri ceria, manja, dan ekspresif; Trina kalem, elegan, agak kuudere, dan pintar teknologi. Keduanya bisa diajak ngobrol, mencarikan musik, mengunduh media, membuat stiker, bermain game, sampai membantu urusan grup.
 
-Sistem plugin mendukung format **ES Module (ESM)** dan **CommonJS (CJS)**, dan setiap plugin dapat diperbarui tanpa me-restart bot berkat auto-reload.
+Sekitar 75% sistem Trina berasal dari Atri, hanya lebih rapi. Atri kemudian dibangun ulang sampai keduanya bisa saling mengobrol.
 
 <div align="center">
-  <img src="media/vid2gif-1.gif" width="640" alt="Atri"/>
+  <img src="media/atri-edit-banner.gif" width="640" alt="Atri"/>
 </div>
 
 ## Fitur unggulan
@@ -38,7 +38,6 @@ Sistem plugin mendukung format **ES Module (ESM)** dan **CommonJS (CJS)**, dan s
 - **Game dan fun** — kuis, tebak-tebakan, dan permainan grup.
 - **Islami** — jadwal salat, Al-Qur'an, doa, dan pengingat.
 - **Grup dan owner** — welcome, anti-link, broadcast, backup dan update langsung dari GitHub.
-- **Plugin ESM dan CJS** — plugin dapat ditulis dalam format ES Module maupun CommonJS.
 - **Plugin auto-reload** — file plugin yang berubah langsung aktif tanpa restart bot.
 
 ## Kategori fitur
@@ -48,7 +47,7 @@ Sistem plugin mendukung format **ES Module (ESM)** dan **CommonJS (CJS)**, dan s
 | owner | 51 | kontrol bot, backup, update, broadcast |
 | groups | 34 | manajemen dan keamanan grup |
 | fun | 27 | game dan hiburan |
-| tools | 28 | tourl, OCR, translate, TTS |
+| tools | 27 | tourl, OCR, translate, TTS |
 | maker | 22 | stiker dan edit gambar |
 | downloader | 16 | unduh media berbagai platform |
 | asupan | 10 | konten hiburan |
@@ -60,7 +59,7 @@ Sistem plugin mendukung format **ES Module (ESM)** dan **CommonJS (CJS)**, dan s
 | info | 5 | info bot dan pengguna |
 | search | 4 | pencarian |
 | command | 1 | perintah dasar |
-| **Total** | **234** | |
+| **Total** | **233** | |
 
 ## Menjalankan
 
@@ -90,7 +89,7 @@ Isi hanya yang dipakai. Jangan pernah commit `.env`, folder sesi/auth WhatsApp, 
 
 ```text
 control/    otak bot: handler, plugin loader, personality, github sync
-plugins/    234 fitur dalam 15 kategori, auto-reload saat berubah
+plugins/    233 fitur dalam 15 kategori, auto-reload saat berubah
 data/       data runtime dan daftar lagu
 media/      aset gambar dan animasi
 event/      event handler
@@ -113,6 +112,6 @@ Folder sesi, `.env`, `settings.js`, dan file kredensial tidak ikut dicadangkan.
 
 <img src="https://capsule-render.vercel.app/api?type=waving&color=0:a5f3fc,50:38bdf8,100:0ea5e9&height=120&section=footer" width="100%" alt="gelombang"/>
 
-Atri x Trina — bot WhatsApp dan Discord berbasis plugin.
+Dibuat dengan sayang oleh qila, ditemani Atri dan Trina.
 
 </div>
