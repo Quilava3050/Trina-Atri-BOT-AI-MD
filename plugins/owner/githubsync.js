@@ -69,7 +69,7 @@ const createProgressReporter = (sock, m, title) => {
   };
 };
 
-const STATUS_ICON = { added: "➕", modified: "✏️", deleted: "➖" };
+const STATUS_ICON = { added: "[+]", modified: "[~]", deleted: "[-]" };
 const MAX_LISTED_CHANGES = 30;
 
 const formatChanges = (changes = []) => {
@@ -81,7 +81,7 @@ const formatChanges = (changes = []) => {
     return `${STATUS_ICON[change.status] || "•"} ${change.path} (${stats})`;
   });
   if (changes.length > MAX_LISTED_CHANGES) {
-    lines.push(`…dan ${changes.length - MAX_LISTED_CHANGES} file lain`);
+    lines.push(`...dan ${changes.length - MAX_LISTED_CHANGES} file lain`);
   }
   return `\n${lines.join("\n")}`;
 };
@@ -110,49 +110,49 @@ const handler = async (m, { sock, text, command, reply }) => {
   }
 
   if (action === "backup") {
-    const progress = createProgressReporter(sock, m, "⏳ Backup ke GitHub");
+    const progress = createProgressReporter(sock, m, "Backup ke GitHub");
     progress.onProgress({ message: "Memulai backup", current: 0, total: 1 });
     try {
       const result = await backupBotToGithub({ onProgress: progress.onProgress });
       const text = result.changedFiles
-        ? `✅ Backup selesai ke branch *${result.branch}*.\n${formatTotals(result)}` +
+        ? `Backup selesai ke branch *${result.branch}*.\n${formatTotals(result)}` +
           `${formatChanges(result.changes)}\nCommit: ${result.commitSha.slice(0, 7)}`
-        : `✅ File bot sudah sama dengan GitHub. Branch *${result.branch}* tidak perlu perubahan baru.`;
+        : `File bot sudah sama dengan GitHub. Branch *${result.branch}* tidak perlu perubahan baru.`;
       if (!(await progress.finish(text))) return reply(text);
       return;
     } catch (error) {
       console.error("[GITHUB SYNC] Backup gagal:", error.message);
-      const text = `❌ Backup gagal: ${error.message}`;
+      const text = `Backup gagal: ${error.message}`;
       if (!(await progress.finish(text))) return reply(text);
       return;
     }
   }
 
-  const progress = createProgressReporter(sock, m, "⏳ Update dari GitHub");
+  const progress = createProgressReporter(sock, m, "Update dari GitHub");
   progress.onProgress({ message: "Memulai update", current: 0, total: 1 });
   try {
     const result = await updateBotFromGithub({ onProgress: progress.onProgress });
     if (!result.changedFiles) {
-      const text = `✅ Bot sudah memakai versi terbaru dari branch *${result.branch}*.`;
+      const text = `Bot sudah memakai versi terbaru dari branch *${result.branch}*.`;
       if (!(await progress.finish(text))) return reply(text);
       return;
     }
 
     let text =
-      `✅ Update selesai dari branch *${result.branch}*.\n${formatTotals(result)}` +
+      `Update selesai dari branch *${result.branch}*.\n${formatTotals(result)}` +
       formatChanges(result.changes);
     if (result.dependenciesInstalled) text += "\nDependency berhasil dipasang.";
 
     if (!result.needsRestart) {
-      text += "\n♻️ Hanya plugin yang berubah, auto-reload tanpa restart.";
+      text += "\nHanya plugin yang berubah, auto-reload tanpa restart.";
       if (!(await progress.finish(text))) return reply(text);
       return;
     }
 
     const reasons = (result.restartReasons || []).slice(0, 5);
-    text += `\n🔄 Restart bot karena perubahan di luar plugins/${reasons.length ? `:\n${reasons.map(path => `• ${path}`).join("\n")}` : " (dependency)"}`;
+    text += `\nRestart bot karena perubahan di luar plugins/${reasons.length ? `:\n${reasons.map(path => `• ${path}`).join("\n")}` : " (dependency)"}`;
     if ((result.restartReasons || []).length > reasons.length) {
-      text += `\n…dan ${result.restartReasons.length - reasons.length} file lain`;
+      text += `\n...dan ${result.restartReasons.length - reasons.length} file lain`;
     }
     if (!(await progress.finish(text))) await reply(text);
     try {
@@ -163,7 +163,7 @@ const handler = async (m, { sock, text, command, reply }) => {
     }
   } catch (error) {
     console.error("[GITHUB SYNC] Update gagal:", error.message);
-    const text = `❌ Update gagal: ${error.message}`;
+    const text = `Update gagal: ${error.message}`;
     if (!(await progress.finish(text))) return reply(text);
   }
 };
