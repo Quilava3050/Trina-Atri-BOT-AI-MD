@@ -1,5 +1,6 @@
 import uploadPutIcu from '../../control/uploadPutIcu.js'
 import { generateWAMessageFromContent, proto } from '@whiskeysockets/baileys'
+import { AIRich } from '../../control/MessageBuilderV4.7.js'
 
 let handler = async (m, { sock }) => {
   let q = m.quoted ? m.quoted : m
@@ -25,6 +26,34 @@ let handler = async (m, { sock }) => {
 
     let url = await uploadPutIcu(media)
     let captionText = `◦ *URL Media* : ${url}\n◦ *Mimetype* : ${mime}`
+
+    // CTA_COPY teks doang di-drop WhatsApp di private chat (perubahan server WA,
+    // dikonfirmasi pengumuman elaina-baileys 2026-12). Di private pakai AI Rich
+    // COPY_TO_CLIPBOARD, di grup tetap interactive cta_copy normal.
+    if (!m.chat.endsWith('@g.us')) {
+      const rich = new AIRich(sock)
+        .setTitle('Trina Media Uploader')
+        .addText(captionText)
+
+      rich.addSection({
+        __typename: 'GenAIUnifiedResponseSection',
+        view_model: {
+          __typename: 'GenAIAddonActionLayoutViewModel',
+          addon_action_type: 'COPY_TO_CLIPBOARD',
+          addon_action_alignment: 'END',
+          primitives: [
+            {
+              __typename: 'GenAIMarkdownTextUXPrimitive',
+              text: url,
+              inline_entities: []
+            }
+          ]
+        }
+      })
+
+      await rich.send(m.chat, { quoted: m })
+      return
+    }
 
     let msg = generateWAMessageFromContent(m.chat, {
       viewOnceMessage: {

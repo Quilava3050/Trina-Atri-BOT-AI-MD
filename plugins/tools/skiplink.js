@@ -1,4 +1,5 @@
 import fetch from 'node-fetch'
+import { AIRich } from '../../control/MessageBuilderV4.7.js'
 
 let handler = async (m, { sock, args, command, usedPrefix }) => {
   try {
@@ -16,6 +17,24 @@ let handler = async (m, { sock, args, command, usedPrefix }) => {
     let text = `*SUB4UNLOCK BYPASS*\n\n`
     text += `*ID:* ${res.id}\n`
     text += `*Link:* ${res.linkGo}`
+
+    // CTA_COPY teks doang di-drop WhatsApp di private chat (perubahan server WA,
+    // dikonfirmasi pengumuman elaina-baileys 2026-12). Di private pakai AI Rich
+    // COPY_TO_CLIPBOARD, di grup tetap interactive cta_copy normal.
+    if (!m.chat.endsWith('@g.us')) {
+      const rich = new AIRich(sock).setTitle('Skip Link').addText(text)
+      rich.addSection({
+        __typename: 'GenAIUnifiedResponseSection',
+        view_model: {
+          __typename: 'GenAIAddonActionLayoutViewModel',
+          addon_action_type: 'COPY_TO_CLIPBOARD',
+          addon_action_alignment: 'END',
+          primitives: [{ __typename: 'GenAIMarkdownTextUXPrimitive', text: res.linkGo, inline_entities: [] }]
+        }
+      })
+      await rich.send(m.chat, { quoted: m })
+      return
+    }
 
     await sock.sendMessage(
       m.chat,
