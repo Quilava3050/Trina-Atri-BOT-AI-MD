@@ -5,25 +5,24 @@ export default async function checkGame(m, sock) {
   if (m.text?.startsWith('.') || m.text?.startsWith('!') || m.text?.startsWith('/')) return
 
   const game = global.game[m.chat]
-  if (!game) return
+  if (!game || game.selesai) return
 
   const jawabanUser = m.text?.toLowerCase().trim()
   if (!jawabanUser) return
-  if (game.user && m.sender !== game.user) return
 
+  // Siapa pun di chat boleh ikut menjawab, yang paling cepat benar yang menang.
   if (jawabanUser === game.jawaban.toLowerCase()) {
-    await sock.sendMessage(m.chat, {
-      text: `🎉 *Horeee Benar!* 
-
-Jawabannya adalah *${game.jawaban}* 👏${game.deskripsi ? `\n💡 ${game.deskripsi}` : ""}\n\n
-
-🎮 Mau main lagi? *.${game.type}*`,
-    }, { quoted: m })
+    game.selesai = true
     clearTimeout(game.timeout)
     delete global.game[m.chat]
+    const pemenang = m.sender?.split('@')[0]
+    await sock.sendMessage(m.chat, {
+      text: `🎉 *Horeee Benar!* @${pemenang} yang menang!\n\nJawabannya adalah *${game.jawaban}* 👏${game.deskripsi ? `\n💡 ${game.deskripsi}` : ""}\n\n🎮 Mau main lagi? *.${game.type}*`,
+      mentions: [m.sender],
+    }, { quoted: m })
   } else if (similarity(jawabanUser, game.jawaban) >= 0.72) {
     await sock.sendMessage(m.chat, { text: `*🤩 Ayoooo, Hampir benar!*` }, { quoted: m })
-  } else {
-    await sock.sendMessage(m.chat, { react: { text: '❌', key: m.key } })
   }
+  // Jawaban yang jauh tidak direaksi, biar chat grup tidak penuh tanda silang
+  // dari obrolan biasa selama kuis berjalan.
 }
