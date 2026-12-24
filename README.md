@@ -7,7 +7,7 @@
 <br/>
 
 <a href="https://github.com/Quilava3050/Trina-Atri-BOT-AI-MD">
-  <img src="https://readme-typing-svg.demolab.com?font=Fira+Code&weight=600&size=20&duration=2600&pause=900&color=0284C7&center=true&vCenter=true&width=560&lines=233+fitur+siap+dipakai;Download+YouTube%2C+TikTok%2C+Instagram;Chat+AI+bareng+Atri+%26+Trina;Game%2C+stiker%2C+tools%2C+islami;Plugin+auto-reload%2C+tanpa+restart" alt="Fitur Atri dan Trina"/>
+  <img src="https://readme-typing-svg.demolab.com?font=Fira+Code&weight=600&size=20&duration=2600&pause=900&color=0284C7&center=true&vCenter=true&width=560&lines=234+fitur+siap+dipakai;Download+YouTube%2C+TikTok%2C+Instagram;Chat+AI+bareng+Atri+%26+Trina;Game%2C+stiker%2C+tools%2C+islami;Plugin+auto-reload%2C+tanpa+restart" alt="Fitur Atri dan Trina"/>
 </a>
 
 <br/>
