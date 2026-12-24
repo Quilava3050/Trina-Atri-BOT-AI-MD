@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="https://capsule-render.vercel.app/api?type=waving&color=0:0ea5e9,50:38bdf8,100:a5f3fc&height=180&section=header&text=Atri%20x%20Trina&fontSize=52&fontColor=ffffff&animation=fadeIn&fontAlignY=38&desc=Bot%20WhatsApp%20dan%20Discord%20teman%20ngobrol%20qila&descAlignY=58&descSize=16" width="100%" alt="Atri dan Trina"/>
+<img src="https://capsule-render.vercel.app/api?type=waving&color=0:0ea5e9,50:38bdf8,100:a5f3fc&height=180&section=header&text=Atri%20x%20Trina&fontSize=52&fontColor=ffffff&animation=fadeIn&fontAlignY=38&desc=Bot%20WhatsApp%20dan%20Discord%2C%20teman%20ngobrol%20untuk%20anda&descAlignY=58&descSize=16" width="100%" alt="Atri dan Trina"/>
 
 <img src="media/vid2gif.gif" width="720" alt="Atri di tepi laut"/>
 
@@ -21,9 +21,9 @@
 
 ## Tentang
 
-**Atri** dan adiknya **Trina** adalah bot WhatsApp (sekaligus Discord) buatan qila. Atri ceria, manja, dan ekspresif; Trina kalem, elegan, agak kuudere, dan pintar teknologi. Keduanya bisa diajak ngobrol, mencarikan musik, mengunduh media, membuat stiker, bermain game, sampai membantu urusan grup.
+**Atri x Trina** adalah bot WhatsApp dan Discord multi-fungsi berbasis plugin dengan 234 fitur dalam 15 kategori. Bot ini menghadirkan dua personality AI, Atri yang ceria dan ekspresif serta Trina yang kalem dan elegan, dilengkapi chat AI, downloader berbagai platform, maker stiker, tools, game, fitur islami, dan manajemen grup.
 
-Sekitar 75% sistem Trina berasal dari Atri, hanya lebih rapi. Atri kemudian dibangun ulang sampai keduanya bisa saling mengobrol.
+Sistem plugin mendukung format **ES Module (ESM)** dan **CommonJS (CJS)**, dan setiap plugin dapat diperbarui tanpa me-restart bot berkat auto-reload.
 
 <div align="center">
   <img src="media/vid2gif-1.gif" width="640" alt="Atri"/>
@@ -38,6 +38,7 @@ Sekitar 75% sistem Trina berasal dari Atri, hanya lebih rapi. Atri kemudian diba
 - **Game dan fun** — kuis, tebak-tebakan, dan permainan grup.
 - **Islami** — jadwal salat, Al-Qur'an, doa, dan pengingat.
 - **Grup dan owner** — welcome, anti-link, broadcast, backup dan update langsung dari GitHub.
+- **Plugin ESM dan CJS** — plugin dapat ditulis dalam format ES Module maupun CommonJS.
 - **Plugin auto-reload** — file plugin yang berubah langsung aktif tanpa restart bot.
 
 ## Kategori fitur
@@ -112,6 +113,6 @@ Folder sesi, `.env`, `settings.js`, dan file kredensial tidak ikut dicadangkan.
 
 <img src="https://capsule-render.vercel.app/api?type=waving&color=0:a5f3fc,50:38bdf8,100:0ea5e9&height=120&section=footer" width="100%" alt="gelombang"/>
 
-Dibuat dengan sayang oleh qila, ditemani Atri dan Trina.
+Atri x Trina — bot WhatsApp dan Discord berbasis plugin.
 
 </div>
