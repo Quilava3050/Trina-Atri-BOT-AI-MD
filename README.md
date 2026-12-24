@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="https://capsule-render.vercel.app/api?type=waving&color=0:0ea5e9,50:38bdf8,100:a5f3fc&height=180&section=header&text=Atri%20%26%20Trina&fontSize=52&fontColor=ffffff&animation=fadeIn&fontAlignY=38&desc=Bot%20WhatsApp%20%2B%20Discord%20teman%20ngobrol%20qila&descAlignY=58&descSize=16" width="100%" alt="Atri dan Trina"/>
+<img src="https://capsule-render.vercel.app/api?type=waving&color=0:0ea5e9,50:38bdf8,100:a5f3fc&height=180&section=header&text=Atri%20x%20Trina&fontSize=52&fontColor=ffffff&animation=fadeIn&fontAlignY=38&desc=Bot%20WhatsApp%20dan%20Discord%20teman%20ngobrol%20qila&descAlignY=58&descSize=16" width="100%" alt="Atri dan Trina"/>
 
 <img src="media/vid2gif.gif" width="720" alt="Atri di tepi laut"/>
 
