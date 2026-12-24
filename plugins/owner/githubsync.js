@@ -18,7 +18,78 @@ const scheduleRestart = () => new Promise((resolve, reject) => {
   child.once("error", reject);
 });
 
-const handler = async (m, { text, command, reply }) => {
+const progressBar = (current, total) => {
+  const ratio = total > 0 ? Math.min(current / total, 1) : 0;
+  const filled = Math.round(ratio * 10);
+  return `${"█".repeat(filled)}${"░".repeat(10 - filled)} ${Math.round(ratio * 100)}%`;
+};
+
+// Satu pesan progress yang di-edit berkala, bukan spam pesan baru tiap tahap.
+const createProgressReporter = (sock, m, title) => {
+  let messageKey = null;
+  let lastEditAt = 0;
+  let lastText = "";
+  let pending = null;
+
+  const render = ({ message, current, total }) =>
+    `${title}\n${progressBar(current, total)}\n${message}`;
+
+  const flush = async text => {
+    if (!sock || text === lastText) return;
+    lastText = text;
+    lastEditAt = Date.now();
+    try {
+      if (!messageKey) {
+        const sent = await sock.sendMessage(m.chat, { text }, { quoted: m });
+        messageKey = sent?.key || null;
+      } else {
+        await sock.sendMessage(m.chat, { text, edit: messageKey });
+      }
+    } catch {
+      // Edit gagal (mis. pesan terlalu lama) tidak boleh menggagalkan sync.
+    }
+  };
+
+  return {
+    onProgress: progress => {
+      const text = render(progress);
+      const now = Date.now();
+      if (now - lastEditAt < 1500 && messageKey) {
+        pending = text;
+        return;
+      }
+      pending = null;
+      void flush(text);
+    },
+    finish: async text => {
+      pending = null;
+      await flush(text);
+      return Boolean(messageKey);
+    }
+  };
+};
+
+const STATUS_ICON = { added: "➕", modified: "✏️", deleted: "➖" };
+const MAX_LISTED_CHANGES = 30;
+
+const formatChanges = (changes = []) => {
+  if (!changes.length) return "";
+  const lines = changes.slice(0, MAX_LISTED_CHANGES).map(change => {
+    const stats = change.binary
+      ? "biner"
+      : `+${change.addedLines} -${change.removedLines}`;
+    return `${STATUS_ICON[change.status] || "•"} ${change.path} (${stats})`;
+  });
+  if (changes.length > MAX_LISTED_CHANGES) {
+    lines.push(`…dan ${changes.length - MAX_LISTED_CHANGES} file lain`);
+  }
+  return `\n${lines.join("\n")}`;
+};
+
+const formatTotals = result =>
+  `Total: ${result.changedFiles} file, +${result.addedLines || 0} baris, -${result.removedLines || 0} baris`;
+
+const handler = async (m, { sock, text, command, reply }) => {
   const alias = String(command || "").toLowerCase();
   const action = alias === "ghbackup"
     ? "backup"
@@ -30,37 +101,60 @@ const handler = async (m, { text, command, reply }) => {
     return reply(
       "Gunakan:\n" +
       "• .githubsync backup — simpan snapshot file bot ke GitHub\n" +
-      "• .githubsync update — ambil update terbaru dan restart bot\n" +
-      "Alias: .ghbackup / .ghupdate"
+      "• .githubsync update — ambil update terbaru dari GitHub\n" +
+      "Alias: .ghbackup / .ghupdate\n\n" +
+      "Keduanya menampilkan file yang berubah beserta baris +/- dan progress.\n" +
+      "Update yang hanya menyentuh plugins/ tidak restart (auto-reload), " +
+      "perubahan control/index/handler dan sejenisnya restart otomatis."
     );
   }
 
   if (action === "backup") {
-    await reply("⏳ Membuat backup file bot ke GitHub...");
+    const progress = createProgressReporter(sock, m, "⏳ Backup ke GitHub");
+    progress.onProgress({ message: "Memulai backup", current: 0, total: 1 });
     try {
-      const result = await backupBotToGithub();
-      return reply(
-        result.changedFiles
-          ? `✅ Backup selesai: ${result.changedFiles} perubahan tersimpan di branch *${result.branch}*.\nCommit: ${result.commitSha.slice(0, 7)}`
-          : `✅ File bot sudah sama dengan GitHub. Branch *${result.branch}* tidak perlu perubahan baru.`
-      );
+      const result = await backupBotToGithub({ onProgress: progress.onProgress });
+      const text = result.changedFiles
+        ? `✅ Backup selesai ke branch *${result.branch}*.\n${formatTotals(result)}` +
+          `${formatChanges(result.changes)}\nCommit: ${result.commitSha.slice(0, 7)}`
+        : `✅ File bot sudah sama dengan GitHub. Branch *${result.branch}* tidak perlu perubahan baru.`;
+      if (!(await progress.finish(text))) return reply(text);
+      return;
     } catch (error) {
       console.error("[GITHUB SYNC] Backup gagal:", error.message);
-      return reply(`❌ Backup gagal: ${error.message}`);
+      const text = `❌ Backup gagal: ${error.message}`;
+      if (!(await progress.finish(text))) return reply(text);
+      return;
     }
   }
 
-  await reply("⏳ Memeriksa dan mengambil update dari GitHub...");
+  const progress = createProgressReporter(sock, m, "⏳ Update dari GitHub");
+  progress.onProgress({ message: "Memulai update", current: 0, total: 1 });
   try {
-    const result = await updateBotFromGithub();
+    const result = await updateBotFromGithub({ onProgress: progress.onProgress });
     if (!result.changedFiles) {
-      return reply(`✅ Bot sudah memakai versi terbaru dari branch *${result.branch}*.`);
+      const text = `✅ Bot sudah memakai versi terbaru dari branch *${result.branch}*.`;
+      if (!(await progress.finish(text))) return reply(text);
+      return;
     }
-    await reply(
-      `✅ ${result.changedFiles} file diperbarui dari branch *${result.branch}*.` +
-      (result.dependenciesInstalled ? "\nDependency berhasil dipasang." : "") +
-      "\nMenyiapkan restart bot..."
-    );
+
+    let text =
+      `✅ Update selesai dari branch *${result.branch}*.\n${formatTotals(result)}` +
+      formatChanges(result.changes);
+    if (result.dependenciesInstalled) text += "\nDependency berhasil dipasang.";
+
+    if (!result.needsRestart) {
+      text += "\n♻️ Hanya plugin yang berubah, auto-reload tanpa restart.";
+      if (!(await progress.finish(text))) return reply(text);
+      return;
+    }
+
+    const reasons = (result.restartReasons || []).slice(0, 5);
+    text += `\n🔄 Restart bot karena perubahan di luar plugins/${reasons.length ? `:\n${reasons.map(path => `• ${path}`).join("\n")}` : " (dependency)"}`;
+    if ((result.restartReasons || []).length > reasons.length) {
+      text += `\n…dan ${result.restartReasons.length - reasons.length} file lain`;
+    }
+    if (!(await progress.finish(text))) await reply(text);
     try {
       await scheduleRestart();
     } catch (error) {
@@ -69,7 +163,8 @@ const handler = async (m, { text, command, reply }) => {
     }
   } catch (error) {
     console.error("[GITHUB SYNC] Update gagal:", error.message);
-    return reply(`❌ Update gagal: ${error.message}`);
+    const text = `❌ Update gagal: ${error.message}`;
+    if (!(await progress.finish(text))) return reply(text);
   }
 };
 

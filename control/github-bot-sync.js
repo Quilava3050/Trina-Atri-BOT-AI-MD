@@ -51,6 +51,101 @@ const shouldSyncPath = filePath => {
   return true;
 };
 
+
+// ─── Diff & laporan perubahan ────────────────────────────────────────────────
+// Hitung baris ditambah/dikurang ala git diff (LCS). File biner tidak dihitung
+// barisnya. File teks sangat besar memakai pendekatan selisih jumlah baris agar
+// tidak membebani RAM server.
+export const diffLineStats = (oldContent, newContent) => {
+  const oldBuffer = oldContent || Buffer.alloc(0);
+  const newBuffer = newContent || Buffer.alloc(0);
+  if (oldBuffer.includes(0) || newBuffer.includes(0)) {
+    return { binary: true, addedLines: 0, removedLines: 0 };
+  }
+  const splitLines = buffer => {
+    const text = buffer.toString("utf8");
+    if (!text) return [];
+    const lines = text.split("\n");
+    if (lines[lines.length - 1] === "") lines.pop();
+    return lines;
+  };
+  const oldLines = splitLines(oldBuffer);
+  const newLines = splitLines(newBuffer);
+  if (oldLines.length * newLines.length > 4_000_000) {
+    const delta = newLines.length - oldLines.length;
+    return {
+      binary: false,
+      addedLines: Math.max(delta, 0),
+      removedLines: Math.max(-delta, 0),
+      approximate: true
+    };
+  }
+  // LCS dua baris DP
+  let previous = new Uint32Array(newLines.length + 1);
+  let current = new Uint32Array(newLines.length + 1);
+  for (let i = 1; i <= oldLines.length; i += 1) {
+    current[0] = 0;
+    for (let j = 1; j <= newLines.length; j += 1) {
+      current[j] = oldLines[i - 1] === newLines[j - 1]
+        ? previous[j - 1] + 1
+        : Math.max(previous[j], current[j - 1]);
+    }
+    [previous, current] = [current, previous];
+  }
+  const common = previous[newLines.length];
+  return {
+    binary: false,
+    addedLines: newLines.length - common,
+    removedLines: oldLines.length - common
+  };
+};
+
+// oldFiles/newFiles: Map path -> { content }. Arah diff mengikuti arah sync:
+// backup = GitHub lama -> lokal baru, update = lokal lama -> GitHub baru.
+export const summarizeChanges = (oldFiles, newFiles) => {
+  const changes = [];
+  const paths = new Set([...oldFiles.keys(), ...newFiles.keys()]);
+  for (const filePath of [...paths].sort()) {
+    const oldFile = oldFiles.get(filePath);
+    const newFile = newFiles.get(filePath);
+    if (oldFile && newFile && oldFile.content.equals(newFile.content) && oldFile.mode === newFile.mode) {
+      continue;
+    }
+    const status = !oldFile ? "added" : !newFile ? "deleted" : "modified";
+    changes.push({
+      path: filePath,
+      status,
+      ...diffLineStats(oldFile?.content, newFile?.content)
+    });
+  }
+  return changes;
+};
+
+export const totalLineStats = changes => changes.reduce(
+  (total, change) => ({
+    addedLines: total.addedLines + (change.addedLines || 0),
+    removedLines: total.removedLines + (change.removedLines || 0)
+  }),
+  { addedLines: 0, removedLines: 0 }
+);
+
+// Plugin di folder plugins/ otomatis ter-reload watcher (control/plugins.js),
+// jadi update yang hanya menyentuh plugins/ tidak perlu restart. Perubahan di
+// luar itu (control/, index.js, handler.js, package.json, dll) perlu restart
+// agar kode baru benar-benar terpakai.
+export const restartReasonsFor = changes => changes
+  .map(change => change.path)
+  .filter(filePath => !filePath.startsWith("plugins/"));
+
+const reportProgress = (onProgress, stage, current, total, message) => {
+  if (typeof onProgress !== "function") return;
+  try {
+    onProgress({ stage, current, total, message });
+  } catch {
+    // Progress hanya tampilan; kegagalannya tidak boleh menggagalkan sync.
+  }
+};
+
 const loadGithubToken = () => {
   if (!process.env.GITHUB_TOKEN && typeof process.loadEnvFile === "function") {
     const envPath = path.join(ROOT, ".env");
@@ -239,8 +334,9 @@ const ensureLocalMatchesBaseline = async (github, state, localFiles) => {
   }
 };
 
-const downloadRemoteFiles = async (github, treeEntries) => {
+const downloadRemoteFiles = async (github, treeEntries, onProgress) => {
   let totalSize = 0;
+  let downloaded = 0;
   const files = new Map();
 
   await mapLimit(treeEntries, 4, async entry => {
@@ -260,27 +356,60 @@ const downloadRemoteFiles = async (github, treeEntries) => {
       throw new Error("Total file dari GitHub melebihi batas 256 MiB.");
     }
     files.set(entry.path, { content, mode: entry.mode });
+    downloaded += 1;
+    reportProgress(onProgress, "download", downloaded, treeEntries.length,
+      `Mengunduh file dari GitHub (${downloaded}/${treeEntries.length})`);
   });
   return files;
 };
 
-export const backupBotToGithub = async () => {
+export const backupBotToGithub = async ({ onProgress } = {}) => {
   const github = createGithubApi();
+  reportProgress(onProgress, "check", 0, 1, "Memeriksa repo GitHub");
   const repository = await getRepository(github);
   const branch = repository.default_branch;
   const parentSha = await getRef(github, branch);
   const remoteTree = await getCommitTree(github, parentSha);
-  const remoteFiles = new Map(
+  const remoteEntries = new Map(
     getSyncableTreeEntries(remoteTree).map(entry => [entry.path, entry])
   );
+  reportProgress(onProgress, "collect", 0, 1, "Mengumpulkan file lokal");
   const localFiles = await collectLocalFiles();
+
+  // Tentukan file yang berubah dari SHA blob, tanpa mengunduh semuanya.
+  const changedPaths = [];
+  for (const [filePath, file] of localFiles) {
+    const previous = remoteEntries.get(filePath);
+    if (!previous || previous.sha !== githubBlobSha(file.content) || previous.mode !== file.mode) {
+      changedPaths.push(filePath);
+    }
+  }
+  const deletedPaths = [...remoteEntries.keys()].filter(filePath => !localFiles.has(filePath));
+
+  if (!changedPaths.length && !deletedPaths.length) {
+    await saveSyncState(branch, parentSha);
+    return {
+      branch, commitSha: parentSha, changedFiles: 0,
+      changes: [], ...totalLineStats([])
+    };
+  }
+
+  // Unduh isi lama hanya untuk file yang berubah/dihapus, buat hitung diff baris.
+  const oldEntries = [...changedPaths, ...deletedPaths]
+    .map(filePath => remoteEntries.get(filePath))
+    .filter(Boolean);
+  const oldFiles = oldEntries.length
+    ? await downloadRemoteFiles(github, oldEntries, onProgress)
+    : new Map();
+  const newFiles = new Map(
+    changedPaths.map(filePath => [filePath, localFiles.get(filePath)])
+  );
+  const changes = summarizeChanges(oldFiles, newFiles);
+
   const updates = [];
-
-  await mapLimit([...localFiles.entries()], 3, async ([filePath, file]) => {
-    const previous = remoteFiles.get(filePath);
-    const blobSha = githubBlobSha(file.content);
-    if (previous?.sha === blobSha && previous.mode === file.mode) return;
-
+  let uploaded = 0;
+  await mapLimit(changedPaths, 3, async filePath => {
+    const file = localFiles.get(filePath);
     const data = await github(`${REPOSITORY_API}/git/blobs`, {
       method: "POST",
       body: {
@@ -288,37 +417,26 @@ export const backupBotToGithub = async () => {
         encoding: "base64"
       }
     });
+    updates.push({ path: filePath, mode: file.mode, type: "blob", sha: data.sha });
+    uploaded += 1;
+    reportProgress(onProgress, "upload", uploaded, changedPaths.length,
+      `Mengunggah perubahan (${uploaded}/${changedPaths.length})`);
+  });
+  for (const filePath of deletedPaths) {
+    const previous = remoteEntries.get(filePath);
     updates.push({
       path: filePath,
-      mode: file.mode,
+      mode: previous.mode === "100755" ? "100755" : "100644",
       type: "blob",
-      sha: data.sha
+      sha: null
     });
-  });
-
-  for (const [filePath, previous] of remoteFiles) {
-    if (!localFiles.has(filePath)) {
-      updates.push({
-        path: filePath,
-        mode: previous.mode === "100755" ? "100755" : "100644",
-        type: "blob",
-        sha: null
-      });
-    }
   }
 
-  if (!updates.length) {
-    await saveSyncState(branch, parentSha);
-    return { branch, commitSha: parentSha, changedFiles: 0 };
-  }
-
+  reportProgress(onProgress, "commit", 0, 1, "Membuat commit backup");
   const baseCommit = await github(`${REPOSITORY_API}/git/commits/${encodeURIComponent(parentSha)}`);
   const tree = await github(`${REPOSITORY_API}/git/trees`, {
     method: "POST",
-    body: {
-      base_tree: baseCommit.tree.sha,
-      tree: updates
-    }
+    body: { base_tree: baseCommit.tree.sha, tree: updates }
   });
   const commit = await github(`${REPOSITORY_API}/git/commits`, {
     method: "POST",
@@ -328,17 +446,19 @@ export const backupBotToGithub = async () => {
       parents: [parentSha]
     }
   });
-
   const encodedBranch = branch.split("/").map(encodeURIComponent).join("/");
   await github(`${REPOSITORY_API}/git/refs/heads/${encodedBranch}`, {
     method: "PATCH",
-    body: {
-      sha: commit.sha,
-      force: false
-    }
+    body: { sha: commit.sha, force: false }
   });
   await saveSyncState(branch, commit.sha);
-  return { branch, commitSha: commit.sha, changedFiles: updates.length };
+  return {
+    branch,
+    commitSha: commit.sha,
+    changedFiles: updates.length,
+    changes,
+    ...totalLineStats(changes)
+  };
 };
 
 const ensureSafeDestination = async filePath => {
@@ -416,22 +536,28 @@ const restoreLocalFiles = async localFiles => {
   }
 };
 
-export const updateBotFromGithub = async () => {
+export const updateBotFromGithub = async ({ onProgress } = {}) => {
   const github = createGithubApi();
+  reportProgress(onProgress, "check", 0, 1, "Memeriksa repo GitHub");
   const repository = await getRepository(github);
   const branch = repository.default_branch;
   const state = await readSyncState();
+  reportProgress(onProgress, "collect", 0, 1, "Mengumpulkan file lokal");
   const localFiles = await collectLocalFiles();
+  reportProgress(onProgress, "baseline", 0, 1, "Memastikan tidak ada perubahan lokal yang belum di-backup");
   await ensureLocalMatchesBaseline(github, state, localFiles);
 
   const commitSha = await getRef(github, branch);
   if (state?.commitSha === commitSha) {
-    return { branch, commitSha, changedFiles: 0, dependenciesInstalled: false };
+    return {
+      branch, commitSha, changedFiles: 0, dependenciesInstalled: false,
+      changes: [], ...totalLineStats([]), needsRestart: false, restartReasons: []
+    };
   }
 
   const remoteTree = await getCommitTree(github, commitSha);
   const treeEntries = getSyncableTreeEntries(remoteTree);
-  const remoteFiles = await downloadRemoteFiles(github, treeEntries);
+  const remoteFiles = await downloadRemoteFiles(github, treeEntries, onProgress);
   for (const filePath of remoteFiles.keys()) {
     if (!shouldSyncPath(filePath) || filePath.split("/").some(part => part === "..")) {
       throw new Error(`Path file GitHub tidak aman: ${filePath}`);
@@ -439,35 +565,43 @@ export const updateBotFromGithub = async () => {
     await ensureSafeDestination(filePath);
   }
 
-  const changedPaths = new Set([
-    ...localFiles.keys(),
-    ...remoteFiles.keys()
-  ]);
-  let changedFiles = 0;
-  for (const filePath of changedPaths) {
-    const local = localFiles.get(filePath);
-    const remote = remoteFiles.get(filePath);
-    if (!local || !remote || !local.content.equals(remote.content) || local.mode !== remote.mode) {
-      changedFiles += 1;
-    }
-  }
-  if (!changedFiles) {
+  const changes = summarizeChanges(localFiles, remoteFiles);
+  if (!changes.length) {
     await saveSyncState(branch, commitSha);
-    return { branch, commitSha, changedFiles: 0, dependenciesInstalled: false };
+    return {
+      branch, commitSha, changedFiles: 0, dependenciesInstalled: false,
+      changes, ...totalLineStats(changes), needsRestart: false, restartReasons: []
+    };
   }
 
+  const restartReasons = restartReasonsFor(changes);
   try {
-    for (const filePath of localFiles.keys()) {
-      if (!remoteFiles.has(filePath)) {
-        await fs.promises.unlink(path.join(ROOT, ...filePath.split("/")));
+    // Hanya tulis file yang benar-benar berubah, biar watcher plugin dan disk
+    // tidak kerja rodi menulis ulang ratusan file yang sama.
+    let written = 0;
+    for (const change of changes) {
+      if (change.status === "deleted") {
+        await fs.promises.unlink(path.join(ROOT, ...change.path.split("/")));
+      } else {
+        await writeFileAtomically(change.path, remoteFiles.get(change.path).content);
       }
+      written += 1;
+      reportProgress(onProgress, "write", written, changes.length,
+        `Menerapkan perubahan (${written}/${changes.length})`);
     }
-    for (const [filePath, file] of remoteFiles) {
-      await writeFileAtomically(filePath, file.content);
-    }
+    reportProgress(onProgress, "dependencies", 0, 1, "Memeriksa dependency");
     const dependenciesInstalled = await installDependenciesIfNeeded(localFiles, remoteFiles);
     await saveSyncState(branch, commitSha);
-    return { branch, commitSha, changedFiles, dependenciesInstalled };
+    return {
+      branch,
+      commitSha,
+      changedFiles: changes.length,
+      dependenciesInstalled,
+      changes,
+      ...totalLineStats(changes),
+      needsRestart: restartReasons.length > 0 || dependenciesInstalled,
+      restartReasons
+    };
   } catch (error) {
     try {
       await restoreLocalFiles(localFiles);
