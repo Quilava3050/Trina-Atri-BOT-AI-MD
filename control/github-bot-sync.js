@@ -46,6 +46,10 @@ const shouldSyncPath = filePath => {
 
   if (segments.some(segment => EXCLUDED_DIRECTORIES.has(segment.toLowerCase()))) return false;
   if (fileName.startsWith(".env") || fileName === "settings.js" || fileName === ".npmrc") return false;
+  // package-lock.json hasil generate npm install di server, bukan sumber
+  // kebenaran. Kalau ikut disync, tiap install dependency bikin baseline
+  // beda dan .ghupdate berikutnya nolak jalan.
+  if (normalized === "package-lock.json") return false;
   if (/^(credentials?|secrets?)(\.|$)/i.test(fileName)) return false;
   if (EXCLUDED_EXTENSIONS.has(extension)) return false;
   return true;
