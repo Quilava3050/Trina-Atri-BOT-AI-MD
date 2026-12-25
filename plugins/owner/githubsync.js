@@ -20,42 +20,62 @@ const scheduleRestart = () => new Promise((resolve, reject) => {
 
 const progressBar = (current, total) => {
   const ratio = total > 0 ? Math.min(current / total, 1) : 0;
-  const filled = Math.round(ratio * 10);
-  return `${"█".repeat(filled)}${"░".repeat(10 - filled)} ${Math.round(ratio * 100)}%`;
+  const filled = Math.round(ratio * 16);
+  return `[${"#".repeat(filled)}${"-".repeat(16 - filled)}] ${Math.round(ratio * 100)}%`;
 };
 
 // Satu pesan progress yang di-edit berkala, bukan spam pesan baru tiap tahap.
+// Kiriman diserialkan lewat antrean promise: tahap berikutnya tidak boleh
+// mengirim pesan baru selagi pesan pertama belum selesai terkirim.
 const createProgressReporter = (sock, m, title) => {
   let messageKey = null;
   let lastEditAt = 0;
   let lastText = "";
   let pending = null;
+  let pendingTimer = null;
+  let queue = Promise.resolve();
 
   const render = ({ message, current, total }) =>
     `${title}\n${progressBar(current, total)}\n${message}`;
 
-  const flush = async text => {
-    if (!sock || text === lastText) return;
-    lastText = text;
-    lastEditAt = Date.now();
-    try {
-      if (!messageKey) {
-        const sent = await sock.sendMessage(m.chat, { text }, { quoted: m });
-        messageKey = sent?.key || null;
-      } else {
-        await sock.sendMessage(m.chat, { text, edit: messageKey });
+  const flush = text => {
+    queue = queue.then(async () => {
+      if (!sock || text === lastText) return;
+      lastText = text;
+      lastEditAt = Date.now();
+      try {
+        if (!messageKey) {
+          const sent = await sock.sendMessage(m.chat, { text }, { quoted: m });
+          messageKey = sent?.key || null;
+        } else {
+          await sock.sendMessage(m.chat, { text, edit: messageKey });
+        }
+      } catch {
+        // Edit gagal (mis. pesan terlalu lama) tidak boleh menggagalkan sync.
       }
-    } catch {
-      // Edit gagal (mis. pesan terlalu lama) tidak boleh menggagalkan sync.
-    }
+    });
+    return queue;
+  };
+
+  const schedulePending = () => {
+    if (pendingTimer) return;
+    pendingTimer = setTimeout(() => {
+      pendingTimer = null;
+      if (pending) {
+        const text = pending;
+        pending = null;
+        void flush(text);
+      }
+    }, 1500);
+    pendingTimer.unref?.();
   };
 
   return {
     onProgress: progress => {
       const text = render(progress);
-      const now = Date.now();
-      if (now - lastEditAt < 1500 && messageKey) {
+      if (Date.now() - lastEditAt < 1500 && lastText) {
         pending = text;
+        schedulePending();
         return;
       }
       pending = null;
@@ -63,6 +83,7 @@ const createProgressReporter = (sock, m, title) => {
     },
     finish: async text => {
       pending = null;
+      if (pendingTimer) clearTimeout(pendingTimer);
       await flush(text);
       return Boolean(messageKey);
     }

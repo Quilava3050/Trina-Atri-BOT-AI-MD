@@ -557,7 +557,25 @@ export const updateBotFromGithub = async ({ onProgress } = {}) => {
 
   const remoteTree = await getCommitTree(github, commitSha);
   const treeEntries = getSyncableTreeEntries(remoteTree);
-  const remoteFiles = await downloadRemoteFiles(github, treeEntries, onProgress);
+  // Bandingkan SHA blob dulu: file yang sama dengan lokal tidak perlu
+  // diunduh ulang, cukup pakai salinan lokalnya. Yang diunduh hanya
+  // file baru/berubah, jadi update 2 file tidak mengunduh 600+ file.
+  const remoteFiles = new Map();
+  const entriesToDownload = [];
+  for (const entry of treeEntries) {
+    const local = localFiles.get(entry.path);
+    if (local && githubBlobSha(local.content) === entry.sha) {
+      remoteFiles.set(entry.path, { content: local.content, mode: entry.mode });
+    } else {
+      entriesToDownload.push(entry);
+    }
+  }
+  if (entriesToDownload.length) {
+    reportProgress(onProgress, "download", 0, entriesToDownload.length,
+      `Mengunduh ${entriesToDownload.length} file yang berubah`);
+    const downloaded = await downloadRemoteFiles(github, entriesToDownload, onProgress);
+    for (const [filePath, file] of downloaded) remoteFiles.set(filePath, file);
+  }
   for (const filePath of remoteFiles.keys()) {
     if (!shouldSyncPath(filePath) || filePath.split("/").some(part => part === "..")) {
       throw new Error(`Path file GitHub tidak aman: ${filePath}`);
