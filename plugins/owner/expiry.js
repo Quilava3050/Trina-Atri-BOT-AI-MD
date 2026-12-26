@@ -64,6 +64,7 @@ const handler = async (m, { text, command, usedPrefix, reply }) => {
   return reply([
     `Contoh:`,
     `${usedPrefix + command} list`,
+    `${usedPrefix + command} umaasa 30 (perpanjang 30 hari)`,
     `${usedPrefix + command} add nama|jenis|YYYY-MM-DD|link`,
     `${usedPrefix + command} renew nama|YYYY-MM-DD`,
     `${usedPrefix + command} del nama`
