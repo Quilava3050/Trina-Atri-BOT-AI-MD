@@ -63,6 +63,7 @@ import checkGame from './control/game.js';
 import { startAutoSholat } from './control/autosholat.js';
 import { startAutoBerita } from './control/autoberita.js';
 import { startAutoMotivasi } from './control/automotivasi.js';
+import { startExpiryReminder } from './control/expiry.js';
 import { startAutoEvent } from './control/autoEvent.js';
 import { downloadTikTok } from './control/lib/tiktok.js';
 import { downloadInstagram } from './control/lib/instagram.js';
@@ -546,6 +547,7 @@ sock.ev.on('messages.update', async (updates) => {
   await startAutoSholat(sock);
   startAutoBerita();
   startAutoMotivasi(sock);
+  startExpiryReminder(sock);
   
   sock.ev.on("group-participants.update", async (update) => {
     invalidateGroupAccessCache(update?.id);
