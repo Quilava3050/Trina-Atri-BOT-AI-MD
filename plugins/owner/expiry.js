@@ -9,6 +9,22 @@ const handler = async (m, { text, command, usedPrefix, reply }) => {
     return reply(formatExpiry(await listExpiry()));
   }
 
+  // Jalan pintas perpanjang: .ppj umaasa 30  (tambah 30 hari dari expired sekarang)
+  if (/^\d+$/.test(arg.trim())) {
+    const days = Number(arg.trim());
+    const data = loadExpiry();
+    const item = data.manual.find(i => i.nama.toLowerCase().includes(sub.toLowerCase()));
+    if (!item) return reply(`[-] ${sub} tidak ada di daftar manual. Cek dulu pakai ${usedPrefix + command} list`);
+    const target = new Date(`${item.expired}T00:00:00`);
+    target.setDate(target.getDate() + days);
+    const yyyy = target.getFullYear();
+    const mm = String(target.getMonth() + 1).padStart(2, '0');
+    const dd = String(target.getDate()).padStart(2, '0');
+    item.expired = `${yyyy}-${mm}-${dd}`;
+    saveExpiry(data);
+    return reply(`[~] ${item.nama} +${days} hari, expired baru ${item.expired}.`);
+  }
+
   if (sub === 'add') {
     const [nama, jenis, expired, link] = arg.split('|').map(s => s?.trim());
     if (!nama || !jenis || !/^\d{4}-\d{2}-\d{2}$/.test(expired || '')) {
