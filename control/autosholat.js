@@ -82,6 +82,7 @@ export async function startAutoSholat(sock) {
           if (activeGroups.length === 0) return;
 
           const todayStr = `${yyyy}-${mm}-${dd}`;
+          const namaSholat = (dateObj.getDay() === 5 && sholat === 'Dzuhur') ? 'Jumat' : sholat;
 
           for (const groupId of activeGroups) {
             const key = `${sholat}_${groupId}_${todayStr}`;
@@ -97,7 +98,7 @@ export async function startAutoSholat(sock) {
             const caption = `*Waktu Sholat Tiba!* 🕌
             
 - Tepat pada 🕑 Pukul *${waktuBersih} WIB*
-- 💬 Waktu Sholat *${sholat}* telah tiba untuk 
+- 💬 Waktu Sholat *${namaSholat}* telah tiba untuk 
 wilayah *Jakarta & Sekitarnya*
 
 _"Dirikanlah shalat dari sesudah matahari tergelincir sampai gelap malam dan (dirikanlah pula shalat) subuh."_
@@ -117,7 +118,7 @@ _"Dirikanlah shalat dari sesudah matahari tergelincir sampai gelap malam dan (di
            },
            message: { 
               extendedTextMessage: { 
-                 text: `Sholat Dulu Bagi Yang Muslim| Waktu ${sholat.toUpperCase()} Telah Tiba` 
+                 text: `Sholat Dulu Bagi Yang Muslim| Waktu ${namaSholat.toUpperCase()} Telah Tiba` 
               } 
            }
         };
