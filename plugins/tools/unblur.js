@@ -1,4 +1,5 @@
 import { render } from 'wink-ai'
+import { sendPairedMax } from '../../control/paired-max.js'
 
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024
 const TIMEOUT_MS = 180_000
@@ -79,13 +80,31 @@ let handler = async (m, { sock, usedPrefix, command, text }) => {
 
     const result = await enhanceImage(buffer, text)
     const size = result.width && result.height ? ` (${result.width}x${result.height})` : ''
+    const caption = `Gambar berhasil dijernihkan${size}`
 
-    // Buffer dikirim apa adanya tanpa kompresi dari sisi bot,
-    // jadi file yang diterima user adalah hasil HD ukuran penuh.
-    await sock.sendMessage(m.chat, {
-      image: result.buffer,
-      caption: `Gambar berhasil dijernihkan${size}`
-    }, { quoted: m })
+    // Hasil HD dikirim sebagai pasangan MAX (induk SD + anak Original,
+    // buffer utuh tanpa kompresi dari sisi bot) supaya ada label MAX.
+    // Kalau jalur MAX gagal, jatuh ke kirim gambar biasa seperti
+    // sebelumnya supaya fitur tidak mati.
+    try {
+      await sendPairedMax(sock, m.chat, {
+        type: 'image',
+        buffer: result.buffer,
+        mimetype: 'image/jpeg',
+        caption,
+        width: result.width || undefined,
+        height: result.height || undefined,
+        quoted: m
+      })
+    } catch (maxError) {
+      console.error('Kirim MAX gagal, jatuh ke gambar biasa:', {
+        message: maxError.message
+      })
+      await sock.sendMessage(m.chat, {
+        image: result.buffer,
+        caption
+      }, { quoted: m })
+    }
 
     await sock.sendMessage(m.chat, {
       react: { text: '✅', key: m.key }
