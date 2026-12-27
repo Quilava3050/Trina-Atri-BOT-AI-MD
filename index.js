@@ -85,6 +85,7 @@ import { initDb, getSettings, getGroup } from './control/database.js';
 import { isChatBanned } from './control/banned-chats.js';
 import { attachOfferCall } from './control/offer-call.js';
 import { startDiscordBot } from './control/discord-bot.js';
+import { handleStory } from './control/story.js';
 
 // ** sistem database ** //
 await initDb();
@@ -367,6 +368,11 @@ async function startBot() {
             hasParticipantAlt: Boolean(eventMessage.key.participantAlt),
             hasSenderPn: Boolean(eventMessage.key.senderPn)
           });
+          // Auto view/react story sesuai toggle .setbot (readsw/reactsw).
+          // Hanya 'notify' supaya story lama dari 'append' tidak ikut ter-react.
+          if (chatUpdate.type === 'notify') {
+            await handleStory(sock, eventMessage).catch(() => {});
+          }
         }
       }
 
