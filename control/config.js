@@ -30,6 +30,17 @@ export default (sock, msg) => {
     msg.isGroup = msg.chat.endsWith("@g.us");
     msg.sender = sock.decodeJid(msg.fromMe ? sock.user.id : (msg.participant || msg.key.participant || msg.chat));
     if (msg.isGroup) msg.participant = sock.decodeJid(msg.key.participant) || "";
+
+    const senderCandidates = [
+      msg.key.participant,
+      msg.key.participantAlt,
+      msg.key.senderPn,
+      msg.participant,
+      ...(!msg.isGroup ? [msg.key.remoteJid, msg.key.remoteJidAlt] : [])
+    ].filter(Boolean).map(value => sock.decodeJid(value) || value);
+    msg.senderLid = senderCandidates.find(value => String(value).endsWith("@lid")) || "";
+    msg.senderPn = senderCandidates.find(value => String(value).endsWith("@s.whatsapp.net")) || "";
+    if (msg.fromMe && !msg.senderPn) msg.senderPn = sock.decodeJid(sock.user.id) || "";
   }
 
   if (msg.message) {

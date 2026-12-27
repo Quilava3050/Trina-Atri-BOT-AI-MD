@@ -42,7 +42,7 @@ import nou from 'node-os-utils';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-import { plugins_handler, owners, recordRuntimeLog } from "./handler.js";
+import { plugins_handler, owners, recordRuntimeLog, matchOwnerLid } from "./handler.js";
 import { loadPlugins, startWatcher } from "./control/plugins.js";
 import { ensureAudioStickerProtoPatched } from "./control/audio-sticker.js";
 import { invalidateGroupAccessCache } from "./control/group-access.js";
@@ -415,7 +415,14 @@ async function startBot() {
         ])].map((owner) =>
           String(owner).split('@')[0].split(':')[0].replace(/\D/g, '')
         );
-        const isOwnerSender = Boolean(msg.key.fromMe) || ownerNumbers.includes(senderNumber);
+        let isOwnerSender = Boolean(msg.key.fromMe) || ownerNumbers.includes(senderNumber);
+        if (!isOwnerSender && group.antifoto === 1 && msg.message?.imageMessage) {
+          isOwnerSender = await matchOwnerLid(
+            sock,
+            [...(global.owner || []), ...(owners || [])],
+            [msg.key.participant, msg.key.participantAlt, msg.key.senderPn].filter(Boolean)
+          );
+        }
 
         if (group.antifoto === 1 && !isOwnerSender && msg.message?.imageMessage) {
           try {

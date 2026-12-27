@@ -119,6 +119,7 @@ const readOwners = () => {
 export const owners = readOwners();
 const wrongPrefixCooldown = new Map();
 const lidResolveCache = new Map();
+const ownerLidCache = new Map();
 const groupAccessNoticeCooldown = new Map();
 
 const shouldNotifyGroupAccess = (key, cooldown) => {
@@ -207,6 +208,66 @@ const resolveLid = async (sock, jid) => {
     lidResolveCache.set(jid, resolved);
   }
   return resolved;
+};
+
+// Sender @lid yang reverse mapping-nya belum terbentuk (mis. nomor owner
+// yang baru muncul sebagai LID setelah restart) tidak akan ketemu lewat
+// getPNForLID. Arah sebaliknya punya jalur USync: resolusi LID dari nomor
+// owner yang terdaftar, lalu bandingkan dengan LID sender.
+const toPhoneJid = (value = "") => {
+  const str = String(value).trim();
+  if (!str || str.endsWith("@lid")) return "";
+  if (str.endsWith("@s.whatsapp.net")) return str;
+  if (str.includes("@")) return "";
+  const digits = str.replace(/[^0-9]/g, "");
+  return digits ? `${digits}@s.whatsapp.net` : "";
+};
+
+export const matchOwnerLid = async (sock, ownerIds = [], senderIds = []) => {
+  const senderLids = [...new Set(
+    senderIds.filter(id => String(id).endsWith("@lid"))
+  )];
+  if (!senderLids.length) return false;
+
+  const lidMapping = sock?.signalRepository?.lidMapping || sock?.lidMapping;
+  if (typeof lidMapping?.getLIDForPN !== "function") return false;
+
+  const ownerPhoneJids = [...new Set(ownerIds.map(toPhoneJid).filter(Boolean))];
+  const now = Date.now();
+
+  for (const ownerJid of ownerPhoneJids) {
+    let lid = null;
+    const cached = ownerLidCache.get(ownerJid);
+    if (cached && cached.expires > now) {
+      lid = cached.lid;
+    } else {
+      try {
+        lid = await lidMapping.getLIDForPN(ownerJid);
+      } catch (error) {
+        console.warn("[OWNER] Gagal resolve LID owner:", error?.message || error);
+      }
+      // Hasil positif stabil, hasil negatif dicoba lagi setelah 10 menit.
+      ownerLidCache.set(ownerJid, {
+        lid: lid || null,
+        expires: now + (lid ? 6 * 60 * 60 * 1000 : 10 * 60 * 1000)
+      });
+    }
+
+    if (!lid) continue;
+    const matchedLid = senderLids.find(senderLid => idsMatch(lid, senderLid));
+    if (!matchedLid) continue;
+
+    if (typeof lidMapping.storeLIDPNMappings === "function") {
+      try {
+        await lidMapping.storeLIDPNMappings([{ lid: matchedLid, pn: ownerJid }]);
+      } catch (error) {
+        console.warn("[OWNER] Gagal simpan mapping LID owner:", error?.message || error);
+      }
+    }
+    return true;
+  }
+
+  return false;
 };
 
 //=============================================//
@@ -381,9 +442,12 @@ const allOwners = [
     ...localOwners
 ].filter(Boolean);
 
-const isOwner = allOwners.some(ownerId =>
+let isOwner = allOwners.some(ownerId =>
   resolvedSenderIds.some(senderId => idsMatch(ownerId, senderId))
 ) || m.isDeveloper === true;
+if (!isOwner) {
+  isOwner = await matchOwnerLid(sock, allOwners, resolvedSenderIds);
+}
 const isChatBlocked = m.isGroup && isChatBanned(m.chat);
 const totalBan = you.length > 0 ? you.length : 0
 const isBan = you.includes(m.sender)
