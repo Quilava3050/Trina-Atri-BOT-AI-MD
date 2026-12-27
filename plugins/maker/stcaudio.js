@@ -619,7 +619,10 @@ const handleEditSessionMessage = async (m, { sock, reply }) => {
 const handler = async (m, { sock, text, usedPrefix, command, reply }) => {
   const rawText = String(text || "").trim();
   const crop = /(?:^|\s)-crop(?=\s|$)/i.test(rawText);
-  const stickerOptions = rawText.replace(/(?:^|\s)-crop(?=\s|$)/ig, " ").trim();
+  const stickerOptions = rawText
+    .replace(/(?:^|\s)-crop(?=\s|$)/ig, " ")
+    .replace(/https?:\/\/[^\s]+/ig, " ")
+    .trim();
   const [customPack, ...customAuthor] = stickerOptions.split("|");
   const packname =
     customPack?.trim() ||
