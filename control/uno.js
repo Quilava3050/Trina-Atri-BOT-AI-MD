@@ -187,10 +187,12 @@ const startTurn = async (sock, room) => {
   const playerJid = room.players[room.turn]
   room.page = 0
   room.drewThisTurn = false
+  const note = room.pendingNote ? `${room.pendingNote}\n` : ""
+  room.pendingNote = ""
   await announce(
     sock,
     room,
-    `Kartu atas: ${cardLabel(room.top)} (warna aktif: ${COLOR_NAME[room.currentColor] || "-"})\n` +
+    `${note}Kartu atas: ${cardLabel(room.top)} (warna aktif: ${COLOR_NAME[room.currentColor] || "-"})\n` +
       `Giliran ${mention(playerJid)}\n\nSisa kartu:\n${countsText(room)}`
   )
   await sendHandPoll(sock, room, playerJid)
@@ -284,10 +286,12 @@ const applyCard = async (sock, room, playerJid, card) => {
   const remaining = room.hands.get(playerJid).length
   let note = `${mention(playerJid)} memainkan ${cardLabel(card)}.`
   if (remaining === 1) note += `\nUNO. ${mention(playerJid)} sisa 1 kartu.`
-  await announce(sock, room, note)
+  room.pendingNote = note
   if (await checkWin(sock, room, playerJid)) return
 
   if (card.value === "wild" || card.value === "draw4") {
+    await announce(sock, room, `${note}\n${mention(playerJid)} memilih warna...`)
+    room.pendingNote = ""
     await sendColorPoll(sock, room, playerJid, card)
     return
   }
@@ -300,7 +304,7 @@ const applyCard = async (sock, room, playerJid, card) => {
   if (card.value === "draw2") {
     const victim = room.players[nextIndex(room, room.turn, 1)]
     drawCards(room, victim, 2)
-    await announce(sock, room, `${mention(victim)} ambil 2 kartu dan kehilangan giliran.`, false)
+    room.pendingNote += `\n${mention(victim)} ambil 2 kartu dan kehilangan giliran.`
     return advanceTurn(sock, room, 2)
   }
   return advanceTurn(sock, room, 1)
@@ -310,11 +314,11 @@ const resolveWild = async (sock, room, playerJid, card, color) => {
   if (!rooms.has(room.groupJid)) return
   clearTimeout(room.timer)
   room.currentColor = color
-  await announce(sock, room, `Warna aktif sekarang: ${COLOR_DOT[color]} ${COLOR_NAME[color]}.`, false)
+  room.pendingNote = `Warna aktif sekarang: ${COLOR_DOT[color]} ${COLOR_NAME[color]}.`
   if (card.value === "draw4") {
     const victim = room.players[nextIndex(room, room.turn, 1)]
     drawCards(room, victim, 4)
-    await announce(sock, room, `${mention(victim)} ambil 4 kartu dan kehilangan giliran.`, false)
+    room.pendingNote += `\n${mention(victim)} ambil 4 kartu dan kehilangan giliran.`
     return advanceTurn(sock, room, 2)
   }
   return advanceTurn(sock, room, 1)
