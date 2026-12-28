@@ -96,7 +96,12 @@ const sendImagePoll = async (sock, jid, title, options) => {
   const images = []
   const hashes = []
   for (const opt of options) {
-    const buf = await getCardImage(opt.assetPath)
+    let buf = await getCardImage(opt.assetPath)
+    // gambar kartu webp: ubah ke jpeg, poll gambar WA tidak render webp
+    try {
+      const sharp = (await import("sharp")).default
+      buf = await sharp(buf).jpeg({ quality: 85 }).toBuffer()
+    } catch {}
     images.push(buf)
     hashes.push(sha256(buf))
   }
