@@ -35,6 +35,7 @@ const shuffle = arr => {
 }
 const mention = jid => `@${jid.split("@")[0].split(":")[0]}`
 const nameOf = (room, jid) => room.names.get(jid) || mention(jid)
+const dmOf = (room, jid) => room.dm?.get(jid) || jid
 
 export const cardLabel = card => {
   if (card.value === "wild") return "⚫ Wild"
@@ -224,7 +225,7 @@ const sendHandPoll = async (sock, room, playerJid) => {
     `Giliranmu. Kartu atas: ${cardLabel(room.top)} | warna aktif: ${COLOR_NAME[room.currentColor] || "-"}\n` +
     `✅ = bisa dimainkan. Pilih satu:`
   try {
-    const poll = await sendImagePoll(sock, playerJid, title, options)
+    const poll = await sendImagePoll(sock, dmOf(room, playerJid), title, options)
     room.currentPoll = poll
     pendingPolls.set(poll.key.id, { room, playerJid, kind: "play", ...poll })
   } catch (err) {
@@ -243,7 +244,7 @@ const sendColorPoll = async (sock, room, playerJid, card) => {
     assetPath: `cards/wild/colored/${card.value}-${color}.webp`,
     action: { type: "color", color }
   }))
-  const poll = await sendImagePoll(sock, playerJid, "Pilih warna berikutnya:", options)
+  const poll = await sendImagePoll(sock, dmOf(room, playerJid), "Pilih warna berikutnya:", options)
   room.currentPoll = poll
   pendingPolls.set(poll.key.id, { room, playerJid, kind: "color", card, ...poll })
   clearTimeout(room.timer)
@@ -333,7 +334,7 @@ const handleTimeout = async (sock, room, playerJid, alreadyDrew = false) => {
   if (room.players[room.turn] !== playerJid) return
   if (room.currentPoll) {
     pendingPolls.delete(room.currentPoll.key.id)
-    await deletePoll(sock, playerJid, room.currentPoll.key)
+    await deletePoll(sock, dmOf(room, playerJid), room.currentPoll.key)
     room.currentPoll = null
   }
   room.drewThisTurn = false
@@ -350,7 +351,7 @@ const handleChoice = async (sock, pending, action) => {
   const { room, playerJid } = pending
   if (!rooms.has(room.groupJid)) return
   pendingPolls.delete(pending.key.id)
-  await deletePoll(sock, playerJid, pending.key)
+  await deletePoll(sock, dmOf(room, playerJid), pending.key)
   if (room.currentPoll?.key.id === pending.key.id) room.currentPoll = null
 
   if (pending.kind === "color") {
@@ -479,6 +480,7 @@ export const unoCommand = async (m, { sock, text }) => {
       host: sender,
       players: [sender],
       names: new Map([[sender, m.pushName || mention(sender)]]),
+      dm: new Map([[sender, m.senderPn || m.participantPn || sender]]),
       hands: new Map(),
       deck: [],
       discard: [],
@@ -507,6 +509,7 @@ export const unoCommand = async (m, { sock, text }) => {
     if (room.players.length >= MAX_PLAYERS) return reply(`Room penuh (${MAX_PLAYERS} pemain).`)
     room.players.push(sender)
     room.names.set(sender, m.pushName || mention(sender))
+    room.dm.set(sender, m.senderPn || m.participantPn || sender)
     return sock.sendMessage(
       groupJid,
       {
@@ -556,7 +559,7 @@ export const unoCommand = async (m, { sock, text }) => {
       clearTimeout(room.timer)
       if (room.currentPoll) {
         pendingPolls.delete(room.currentPoll.key.id)
-        await deletePoll(sock, sender, room.currentPoll.key)
+        await deletePoll(sock, dmOf(room, sender), room.currentPoll.key)
         room.currentPoll = null
       }
     }
@@ -592,7 +595,7 @@ export const unoCommand = async (m, { sock, text }) => {
     if (sender !== room.host) return reply("Hanya host yang bisa membubarkan room.")
     if (room.currentPoll) {
       const cur = room.players[room.turn]
-      if (cur) await deletePoll(sock, cur, room.currentPoll.key)
+      if (cur) await deletePoll(sock, dmOf(room, cur), room.currentPoll.key)
     }
     endRoom(room)
     return reply("Room Uno dibubarkan.")
