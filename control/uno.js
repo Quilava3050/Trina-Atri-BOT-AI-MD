@@ -106,6 +106,7 @@ const sendImagePoll = async (sock, jid, title, options) => {
     hashes.push(sha256(buf))
   }
   const messageSecret = crypto.randomBytes(32)
+  await sock.sendMessage(jid, { text: "Giliranmu di Uno, pilih kartu di poll berikut:" }).catch(() => {})
   const poll = await sock.sendMessage(jid, {
     poll: {
       name: title,
