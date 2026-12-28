@@ -203,6 +203,9 @@ export const sendAudioSticker = async (client, chat, stickerBuffer, isAnimated, 
   }
 
   prepared.stickerMessage.isAnimated = Boolean(isAnimated);
+  prepared.stickerMessage.premium = 0;
+  prepared.stickerMessage.emojis = "🔊";
+  if (audioMessage) audioMessage.ptt = false;
   prepared.stickerMessage.audioMessage = audioMessage;
   const payload = {
     __proto__: prepared,

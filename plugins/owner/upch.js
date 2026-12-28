@@ -124,22 +124,6 @@ const handler = async (m, { sock, reply, text, example }) => {
         isAnimated: Boolean(stickerMessage.isAnimated) || isAnimatedWebp(stickerBuffer)
       }
 
-      if (typeof sock.sendStAudioMessage === "function") {
-        await sock.sendStAudioMessage(global.idChannel, {
-          sticker: stickerBuffer,
-          audio: audioBuffer,
-          stickerOptions,
-          audioOptions: {
-            mimetype: "audio/ogg; codecs=opus",
-            ptt: false,
-            ...(audioMessage.seconds != null ? { seconds: audioMessage.seconds } : {}),
-            waveform
-          }
-        })
-        return reply("Succes send audio sticker to channel!")
-      }
-
-      console.warn("[UPCH] Native sendStAudioMessage tidak tersedia; memakai relay fallback.")
       ensureAudioStickerProtoPatched()
       const uploadOptions = {
         upload: sock.waUploadToServer,
@@ -167,11 +151,14 @@ const handler = async (m, { sock, reply, text, example }) => {
       }
 
       stickerMedia.stickerMessage.stickerSentTs = Date.now()
+      stickerMedia.stickerMessage.premium = 0
+      stickerMedia.stickerMessage.emojis = "🔊"
       stickerMedia.stickerMessage.audioMessage = audioMedia.audioMessage
       if (audioMessage.seconds != null) {
         stickerMedia.stickerMessage.audioMessage.seconds = audioMessage.seconds
       }
       stickerMedia.stickerMessage.audioMessage.waveform = waveform
+      stickerMedia.stickerMessage.audioMessage.ptt = false
 
       const channelMessage = generateWAMessageFromContent(
         global.idChannel,

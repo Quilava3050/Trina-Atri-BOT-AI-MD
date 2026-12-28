@@ -495,14 +495,14 @@ const encodeAudioToOpus = async (inputPath, outputPath, fallbackSeconds = 0) => 
 
 const buildAudioMessage = async (client, buffer, seconds) => {
   const prepared = await prepareWAMessageMedia(
-    { audio: buffer, mimetype: "audio/ogg; codecs=opus", ptt: true },
+    { audio: buffer, mimetype: "audio/ogg; codecs=opus", ptt: false },
     { upload: client.waUploadToServer }
   );
   const audioMessage = prepared?.audioMessage;
   if (!audioMessage) throw new Error("Audio Opus gagal disiapkan untuk Audio Sticker.");
 
   audioMessage.seconds = seconds;
-  audioMessage.ptt = true;
+  audioMessage.ptt = false;
   audioMessage.mimetype = "audio/ogg; codecs=opus";
   audioMessage.waveform = makeWaveform(buffer);
   return audioMessage;
