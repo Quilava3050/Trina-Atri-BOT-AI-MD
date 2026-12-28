@@ -79,7 +79,7 @@ const getCardImage = async assetPath => {
   if (fs.existsSync(file)) {
     buf = fs.readFileSync(file)
   } else {
-    const res = await fetch(`${ASSET_BASE}/${assetPath}`)
+    const res = await fetch(`${ASSET_BASE}/${assetPath}`, { signal: AbortSignal.timeout(15000) })
     if (!res.ok) throw new Error(`Gagal ambil gambar kartu ${assetPath}: HTTP ${res.status}`)
     buf = Buffer.from(await res.arrayBuffer())
     fs.mkdirSync(path.dirname(file), { recursive: true })
@@ -461,6 +461,17 @@ export const unoCommand = async (m, { sock, text }) => {
 
   let room = rooms.get(groupJid)
 
+  if (!sub || sub === "help") {
+    return reply(
+      "Game Uno (2-6 pemain, kartu dipilih lewat poll gambar di japri):\n\n" +
+        ".uno create - buat room\n" +
+        ".uno join - ikut main\n" +
+        ".uno start - mulai (host, minimal 2 pemain)\n" +
+        ".uno leave - keluar\n" +
+        ".uno stop - bubarkan room (host)"
+    )
+  }
+
   if (sub === "create") {
     if (room) return reply("Sudah ada room Uno di grup ini. Ketik .uno join untuk ikut, atau .uno stop untuk membubarkan.")
     room = {
@@ -526,6 +537,7 @@ export const unoCommand = async (m, { sock, text }) => {
     room.currentColor = first.color
     room.turn = 0
     room.direction = 1
+    await reply(`Game Uno dimulai. Poll kartu dikirim ke japri ${mention(room.players[0])}.`)
     await announce(
       sock,
       room,
