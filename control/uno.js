@@ -161,7 +161,8 @@ const announce = async (sock, room, text, withTopCard = true) => {
   const mentions = room.players
   if (withTopCard && room.top) {
     try {
-      const img = await getCardImage(cardAssetPath(room.top))
+      let img = await getCardImage(cardAssetPath(room.top))
+      try { const sharp = (await import("sharp")).default; img = await sharp(img).jpeg({ quality: 85 }).toBuffer() } catch {}
       await sock.sendMessage(room.groupJid, { image: img, caption: text, mentions })
       return
     } catch {}
@@ -204,15 +205,17 @@ const sendHandPoll = async (sock, room, playerJid) => {
   const pageCount = Math.max(1, Math.ceil(hand.length / PAGE_SIZE))
   room.page = ((room.page % pageCount) + pageCount) % pageCount
   const start = room.page * PAGE_SIZE
-  const slice = hand.slice(start, start + PAGE_SIZE)
+  const order = hand.map((card, index) => ({ card, index }))
+    .sort((a, b) => Number(isPlayable(b.card, room)) - Number(isPlayable(a.card, room)))
+  const slice = order.slice(start, start + PAGE_SIZE)
 
   const seen = new Map()
-  const options = slice.map((card, i) => {
+  const options = slice.map(({ card, index }) => {
     let label = `${isPlayable(card, room) ? "✅ " : ""}${cardLabel(card)}`
     const dup = (seen.get(label) || 0) + 1
     seen.set(label, dup)
     if (dup > 1) label = `${label} (${dup})`
-    return { label, assetPath: cardAssetPath(card), action: { type: "play", index: start + i } }
+    return { label, assetPath: cardAssetPath(card), action: { type: "play", index } }
   })
   options.push({
     label: room.drewThisTurn ? "Pass" : "Ambil kartu",
