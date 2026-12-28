@@ -68,8 +68,11 @@ const buildDeck = () => {
   return shuffle(deck)
 }
 
-const isPlayable = (card, room) =>
-  card.color === "wild" || card.color === room.currentColor || card.value === room.top.value
+const isPlayable = (card, room) => {
+  // tumpukan +2/+4: hanya kartu + yang sama yang bisa menimpa
+  if (room.pendingDraw) return card.value === room.pendingDraw.type
+  return card.color === "wild" || card.color === room.currentColor || card.value === room.top.value
+}
 
 // --- gambar kartu (cache lokal di temp/uno-cards) ---
 const imageCache = new Map()
@@ -220,7 +223,7 @@ const sendHandPoll = async (sock, room, playerJid) => {
     return { label, assetPath: cardAssetPath(card), action: { type: "play", index } }
   })
   options.push({
-    label: room.drewThisTurn ? "Pass" : "Ambil kartu",
+    label: room.pendingDraw ? `Ambil ${room.pendingDraw.total} kartu` : room.drewThisTurn ? "Pass" : "Ambil kartu",
     assetPath: "cards/back/back.webp",
     action: { type: "draw" }
   })
@@ -302,10 +305,9 @@ const applyCard = async (sock, room, playerJid, card) => {
     return advanceTurn(sock, room, room.players.length === 2 ? 2 : 1)
   }
   if (card.value === "draw2") {
-    const victim = room.players[nextIndex(room, room.turn, 1)]
-    drawCards(room, victim, 2)
-    room.pendingNote += `\n${mention(victim)} ambil 2 kartu dan kehilangan giliran.`
-    return advanceTurn(sock, room, 2)
+    room.pendingDraw = { type: "draw2", total: (room.pendingDraw?.total || 0) + 2 }
+    room.pendingNote += `\nTumpukan +${room.pendingDraw.total}. Pemain berikutnya bisa menimpa dengan +2 atau ambil ${room.pendingDraw.total} kartu.`
+    return advanceTurn(sock, room, 1)
   }
   return advanceTurn(sock, room, 1)
 }
@@ -316,10 +318,9 @@ const resolveWild = async (sock, room, playerJid, card, color) => {
   room.currentColor = color
   room.pendingNote = `Warna aktif sekarang: ${COLOR_DOT[color]} ${COLOR_NAME[color]}.`
   if (card.value === "draw4") {
-    const victim = room.players[nextIndex(room, room.turn, 1)]
-    drawCards(room, victim, 4)
-    room.pendingNote += `\n${mention(victim)} ambil 4 kartu dan kehilangan giliran.`
-    return advanceTurn(sock, room, 2)
+    room.pendingDraw = { type: "draw4", total: (room.pendingDraw?.total || 0) + 4 }
+    room.pendingNote += `\nTumpukan +${room.pendingDraw.total}. Pemain berikutnya bisa menimpa dengan Wild +4 atau ambil ${room.pendingDraw.total} kartu.`
+    return advanceTurn(sock, room, 1)
   }
   return advanceTurn(sock, room, 1)
 }
@@ -383,6 +384,13 @@ const handleChoice = async (sock, pending, action) => {
     return
   }
   if (action.type === "draw") {
+    if (room.pendingDraw) {
+      const total = room.pendingDraw.total
+      room.pendingDraw = null
+      drawCards(room, playerJid, total)
+      room.pendingNote = `${mention(playerJid)} ambil ${total} kartu dari tumpukan dan kehilangan giliran.`
+      return advanceTurn(sock, room, 1)
+    }
     if (room.drewThisTurn) {
       room.drewThisTurn = false
       await announce(sock, room, `${mention(playerJid)} pass.`, false)
