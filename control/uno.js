@@ -412,10 +412,9 @@ const onPollVote = async (sock, msg) => {
   const pending = creationKey?.id && pendingPolls.get(creationKey.id)
   if (!pending) return
   const voterJid = msg.key.participant || msg.key.remoteJid
-  if (normalizeJid(voterJid) !== normalizeJid(pending.playerJid)) return
-
+  console.log("[uno] vote masuk", creationKey.id, "voter", voterJid, "player", pending.playerJid)
   const creatorCandidates = [sock.user?.id, sock.user?.lid].filter(Boolean)
-  const voterCandidates = [voterJid, normalizeJid(voterJid), pending.playerJid]
+  const voterCandidates = [...new Set([voterJid, normalizeJid(voterJid), msg.key.participantPn, msg.key.remoteJid, pending.playerJid, dmOf(pending.room, pending.playerJid)].filter(Boolean))]
   let vote = null
   for (const pollCreatorJid of creatorCandidates) {
     for (const v of voterCandidates) {
@@ -431,11 +430,11 @@ const onPollVote = async (sock, msg) => {
     }
     if (vote?.selectedOptions?.length) break
   }
-  if (!vote?.selectedOptions?.length) return
+  if (!vote?.selectedOptions?.length) { console.log("[uno] vote gagal didekripsi"); return }
 
   const chosen = vote.selectedOptions.map(o => Buffer.from(o).toString("hex"))
   const option = pending.options.find(o => chosen.includes(o.optionHash))
-  if (!option) return
+  if (!option) { console.log("[uno] opsi vote tidak cocok", chosen); return }
   await handleChoice(sock, pending, option.action)
 }
 
