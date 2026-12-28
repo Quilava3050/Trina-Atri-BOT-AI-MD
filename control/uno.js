@@ -433,8 +433,8 @@ const onPollVote = async (sock, msg) => {
   if (!vote?.selectedOptions?.length) { console.log("[uno] vote gagal didekripsi"); return }
 
   const chosen = vote.selectedOptions.map(o => Buffer.from(o).toString("hex"))
-  const option = pending.options.find(o => chosen.includes(o.optionHash))
-  if (!option) { console.log("[uno] opsi vote tidak cocok", chosen); return }
+  const option = pending.options.find(o => chosen.includes(o.optionHash) || chosen.includes(sha256(Buffer.from(o.label)).toString("hex")))
+  if (!option) { console.log("[uno] opsi vote tidak cocok", chosen, pending.options.map(o=>[o.label,o.optionHash])); return }
   await handleChoice(sock, pending, option.action)
 }
 
