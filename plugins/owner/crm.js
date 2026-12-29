@@ -6,7 +6,7 @@
  * Fungsi:
  *  - .crm        : kirim kode pesan yang di-reply sebagai file .js
  *  - .crm -snipp : kirim kode sebagai rich response snippet
- *  - .cat        : tampilkan isi file .js atau .json dalam Rich viewer berpaginasi
+ *  - .cat        : tampilkan isi file .js atau .json dalam widget kode Rich
  */
 
 import { randomInt, randomUUID } from 'crypto';
@@ -482,55 +482,20 @@ async function sendCat(sock, m) {
 	}
 
 	const content = buffer.toString('utf8');
-	const richMessage = {
-		botForwardedMessage: {
-			message: {
-				richResponseMessage: {
-					messageType: 1,
-					unifiedResponse: {
-						data: Buffer.from(JSON.stringify({
-							__typename: 'GenAIUnifiedResponse',
-							response_id: randomUUID(),
-							sections: [{
-								__typename: 'GenAIUnifiedResponseSection',
-								view_model: {
-									__typename: 'GenAISingleLayoutViewModel',
-									primitive: {
-										__typename: 'GenAIMetadataTextPrimitive',
-										text: 'Full source'
-									},
-								}
-							}],
-							embedded_screens: [{
-								__typename: 'FOAUnifiedResponseEmbeddedScreen',
-								title: 'Source code',
-								content: [{
-									__typename: 'FOAEmbeddedScreenContentTabbed',
-									tabs: [{
-										__typename: 'FOAUnifiedResponseTab',
-										id: 'tab_0',
-										tab_header: 'Steps',
-										sections: [],
-										step_entries: [{
-											__typename: 'GenAIStepThoughtEntry',
-											header: filename,
-											body: content
-										}]
-									}]
-								}]
-							}]
-						})).toString('base64')
-					},
-					contextInfo: {
-						forwardingScore: 3,
-						isForwarded: true,
-						forwardOrigin: 4
-					}
-				}
-			}
-		}
-	};
-	await sock.relayMessage(m.chat, richMessage, {});
+	const language = extension === '.json' ? 'json' : 'javascript';
+	const chunkSize = 25000;
+	const chunks = [];
+	for (let i = 0; i < content.length; i += chunkSize) {
+		chunks.push(content.slice(i, i + chunkSize));
+	}
+	if (!chunks.length) chunks.push('');
+
+	const rich = new AIRich(sock)
+		.addText(`Isi file *${filename}*${chunks.length > 1 ? ` (${chunks.length} bagian)` : ''}`);
+	for (const chunk of chunks) {
+		rich.addCode(language, chunk);
+	}
+	await rich.send(m.chat, { quoted: m });
 }
 
 let handler = async (m, { sock, args, usedPrefix, command, text, reply }) => {
@@ -647,7 +612,7 @@ let handler = async (m, { sock, args, usedPrefix, command, text, reply }) => {
 				'addfile <nama>, delfile <nama>, listfile, raw <json>',
 				'Contoh raw teks: .crm raw {"conversation":"Halo"} (tidak perlu reply pesan).',
 				'Untuk proto: reply pesan target lalu ketik .crm proto.',
-				'.cat — tampilkan seluruh isi file .js/.json dalam Rich steps yang bisa di-scroll.'
+				'.cat — tampilkan seluruh isi file .js/.json dalam widget kode Rich.'
 			].join('\n'));
 		}
 
