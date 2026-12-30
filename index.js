@@ -108,6 +108,44 @@ const store = makeInMemoryStore({ logger: pino().child({ level: 'silent', stream
 const pairingCode = true;
 const pairingState = { lastRequest: 0, inFlight: false, retryCount: 0 };
 const reconnectState = { attempts: 0, lastReconnectAt: 0 };
+// Notifikasi bot aktif ke owner: sekali per proses, reconnect beruntun
+// dalam jeda ini tidak mengirim ulang. Restart proses mereset penanda.
+const ownerActiveNotifyState = { lastSentAt: 0 };
+const OWNER_ACTIVE_NOTIFY_COOLDOWN_MS = 5 * 60 * 1000;
+
+const notifyOwnerBotActive = async (sock) => {
+  if (!sock?.user?.id) return;
+  const now = Date.now();
+  if (now - ownerActiveNotifyState.lastSentAt < OWNER_ACTIVE_NOTIFY_COOLDOWN_MS) return;
+
+  const botNumber = String(sock.user.id).split('@')[0].split(':')[0].replace(/\D/g, '');
+  const ownerNumbers = [...new Set([...(owners || []), ...(global.owner || [])])]
+    .map((owner) => String(owner).split('@')[0].split(':')[0].replace(/\D/g, ''))
+    .filter((number) => number && number !== botNumber);
+  if (!ownerNumbers.length) return;
+
+  ownerActiveNotifyState.lastSentAt = now;
+  const waktuWib = new Intl.DateTimeFormat('id-ID', {
+    timeZone: 'Asia/Jakarta',
+    day: '2-digit', month: 'short', year: 'numeric',
+    hour: '2-digit', minute: '2-digit', second: '2-digit',
+    hour12: false
+  }).format(new Date(now));
+  const uptimeDetik = Math.floor(process.uptime());
+  const text = [
+    'Bot sudah aktif dan terhubung.',
+    `Waktu: ${waktuWib} WIB`,
+    `Uptime proses: ${Math.floor(uptimeDetik / 60)} menit ${uptimeDetik % 60} detik`
+  ].join('\n');
+
+  for (const number of ownerNumbers) {
+    try {
+      await sock.sendMessage(`${number}@s.whatsapp.net`, { text });
+    } catch (err) {
+      console.error('[BOT AKTIF] Gagal mengirim notifikasi ke owner:', err?.message || err);
+    }
+  }
+};
 const VIEW_ONCE_TYPES = [
   'viewOnceMessageV2Extension',
   'viewOnceMessageV2',
@@ -316,6 +354,9 @@ async function startBot() {
       console.log(chalk.gray('  [ » ] Memuat plugins...'));
       const loaded = await loadPlugins();
       console.log(chalk.green(`  [ ✓ ] Plugins  — ${loaded.length} plugin berhasil dimuat.`));
+
+      // Kabari owner bot sudah aktif (sekali per restart, anti-spam reconnect).
+      void notifyOwnerBotActive(sock);
 
       console.log(chalk.gray('  [ » ] Memuat database...'));
       await delay(1000);
