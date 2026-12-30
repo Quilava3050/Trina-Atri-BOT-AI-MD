@@ -112,17 +112,20 @@ const formatTotals = result =>
 
 const handler = async (m, { sock, text, command, reply }) => {
   const alias = String(command || "").toLowerCase();
+  const tokens = String(text || "").trim().toLowerCase().split(/\s+/).filter(Boolean);
   const action = alias === "ghbackup"
     ? "backup"
     : alias === "ghupdate"
       ? "update"
-      : String(text || "").trim().toLowerCase();
+      : tokens[0] || "";
+  const force = action === "update" && tokens.includes("force");
 
   if (!["backup", "update"].includes(action)) {
     return reply(
       "Gunakan:\n" +
       "• .githubsync backup — simpan snapshot file bot ke GitHub\n" +
       "• .githubsync update — ambil update terbaru dari GitHub\n" +
+      "• .githubsync update force / .ghupdate force — paksa update, file lokal ditimpa versi GitHub\n" +
       "Alias: .ghbackup / .ghupdate\n\n" +
       "Keduanya menampilkan file yang berubah beserta baris +/- dan progress.\n" +
       "Update yang hanya menyentuh plugins/ tidak restart (auto-reload), " +
@@ -152,7 +155,7 @@ const handler = async (m, { sock, text, command, reply }) => {
   const progress = createProgressReporter(sock, m, "Update dari GitHub");
   progress.onProgress({ message: "Memulai update", current: 0, total: 1 });
   try {
-    const result = await updateBotFromGithub({ onProgress: progress.onProgress });
+    const result = await updateBotFromGithub({ onProgress: progress.onProgress, force });
     if (!result.changedFiles) {
       const text = `Bot sudah memakai versi terbaru dari branch *${result.branch}*.`;
       if (!(await progress.finish(text))) return reply(text);
@@ -189,7 +192,7 @@ const handler = async (m, { sock, text, command, reply }) => {
   }
 };
 
-handler.help = ["githubsync backup", "githubsync update", "ghbackup", "ghupdate"];
+handler.help = ["githubsync backup", "githubsync update", "githubsync update force", "ghbackup", "ghupdate", "ghupdate force"];
 handler.tags = ["owner"];
 handler.command = ["githubsync", "ghbackup", "ghupdate"];
 handler.owner = true;

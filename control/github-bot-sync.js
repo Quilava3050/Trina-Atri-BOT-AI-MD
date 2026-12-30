@@ -540,7 +540,7 @@ const restoreLocalFiles = async localFiles => {
   }
 };
 
-export const updateBotFromGithub = async ({ onProgress } = {}) => {
+export const updateBotFromGithub = async ({ onProgress, force = false } = {}) => {
   const github = createGithubApi();
   reportProgress(onProgress, "check", 0, 1, "Memeriksa repo GitHub");
   const repository = await getRepository(github);
@@ -548,11 +548,17 @@ export const updateBotFromGithub = async ({ onProgress } = {}) => {
   const state = await readSyncState();
   reportProgress(onProgress, "collect", 0, 1, "Mengumpulkan file lokal");
   const localFiles = await collectLocalFiles();
-  reportProgress(onProgress, "baseline", 0, 1, "Memastikan tidak ada perubahan lokal yang belum di-backup");
-  await ensureLocalMatchesBaseline(github, state, localFiles);
+  if (force) {
+    // Force update eksplisit (.ghupdate force): lewati cek baseline.
+    // File lokal yang berbeda dari GitHub akan ditimpa versi GitHub.
+    reportProgress(onProgress, "baseline", 0, 1, "Force update: melewati cek perubahan lokal");
+  } else {
+    reportProgress(onProgress, "baseline", 0, 1, "Memastikan tidak ada perubahan lokal yang belum di-backup");
+    await ensureLocalMatchesBaseline(github, state, localFiles);
+  }
 
   const commitSha = await getRef(github, branch);
-  if (state?.commitSha === commitSha) {
+  if (!force && state?.commitSha === commitSha) {
     return {
       branch, commitSha, changedFiles: 0, dependenciesInstalled: false,
       changes: [], ...totalLineStats([]), needsRestart: false, restartReasons: []
