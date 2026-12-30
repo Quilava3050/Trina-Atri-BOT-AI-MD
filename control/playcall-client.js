@@ -660,9 +660,9 @@ const stopPlayback = async session => {
 };
 
 export const handlePlaycallCommand = async (groupJid, input, sock) => {
-  if (!clientConnected) await startPlaycallClient();
+  await startPlaycallClient(sock);
   if (!client || !clientConnected) {
-    throw new Error("Client Playcall belum tersambung. Periksa status koneksi dan penautan Playcall.");
+    throw new Error("VoIP Playcall belum siap. Periksa sock.voip di sesi bot utama.");
   }
 
   const value = String(input || "").trim();
@@ -724,182 +724,98 @@ export const handlePlaycallCommand = async (groupJid, input, sock) => {
   return stopPlayback(session);
 };
 
-export const startPlaycallClient = async () => {
-  if (clientConnected) return client;
+// Tahap 5 porting playcall: tidak ada lagi client zapo kedua, store
+// SQLite, atau pairing code terpisah. Playcall memakai sock.voip dari
+// sesi Baileys/Trina yang sama dengan bot utama (satu sesi auth).
+// `client` dipertahankan sebagai pembungkus tipis { voip } supaya sisa
+// file ini tidak berubah.
+let attachedEv = null;
+
+export const startPlaycallClient = async (sock = global.conn || global.sock) => {
+  if (!sock?.voip) {
+    throw new Error("sock.voip tidak tersedia. Aktifkan voip di makeWASocket (voip: { enabled: true }).");
+  }
+  if (clientConnected && attachedEv === sock.ev) return client;
   if (startupPromise) return startupPromise;
 
   startupPromise = (async () => {
-    const [
-      { createStore, WaClient },
-      { createSqliteStore },
-      { voipPlugin }
-    ] = await Promise.all([
-      import("zapo-js"),
-      import("@zapo-js/store-sqlite"),
-      import("@zapo-js/voip")
-    ]);
     const ffmpegModule = await import("@ffmpeg-installer/ffmpeg");
     ffmpegPath = ffmpegModule.default?.path;
     if (!ffmpegPath) {
       throw new Error("Binary FFmpeg tidak ditemukan untuk memutar audio panggilan.");
     }
 
-    const authPath = path.join(process.cwd(), "data", "playcall.sqlite");
-    await mkdir(path.dirname(authPath), { recursive: true });
-    const store = createStore({
-      backends: { sqlite: createSqliteStore({ path: authPath, driver: "auto" }) },
-      providers: {
-        auth: "sqlite",
-        signal: "sqlite",
-        preKey: "sqlite",
-        session: "sqlite",
-        identity: "sqlite",
-        senderKey: "sqlite",
-        appState: "sqlite",
-        privacyToken: "sqlite",
-        messages: "none",
-        threads: "none",
-        contacts: "none"
-      }
-    });
-    const nextClient = new WaClient({
-      store,
-      sessionId: "playcall",
-      connectTimeoutMs: 15_000,
-      deviceBrowser: "Chrome",
-      deviceOsDisplayName: "Windows",
-      plugins: [voipPlugin({
-        maxConcurrentCalls: 1,
-        logLevel: "warn",
-        mlowRed: true
-      })]
-    });
-    const pairingNumber = String(
-      global.pairing?.number || global.conn?.user?.id || ""
-    ).replace(/\D/g, "");
-    let pairingCodeRequested = false;
-    let pairingError = null;
-    let rejectConnectionWait = null;
+    if (!sock.voip.enabled) sock.voip.setEnabled(true);
+    await sock.voip.ready();
 
-    const requestPairingCode = async () => {
-      if (pairingCodeRequested) return;
-      pairingCodeRequested = true;
-      if (!pairingNumber) {
-        pairingError = new Error("Nomor Playcall tidak tersedia di global.pairing.number.");
-        logError("[PLAYCALL] Tidak bisa meminta kode penautan:", pairingError);
-        rejectConnectionWait?.(pairingError);
-        return;
-      }
+    const nextClient = { voip: sock.voip };
 
-      try {
-        const code = await nextClient.auth.requestPairingCode(pairingNumber);
-        console.log(`[PLAYCALL] Kode penautan: ${code}`);
-        console.log("[PLAYCALL] Masukkan kode melalui WhatsApp > Perangkat tertaut > Tautkan dengan nomor telepon.");
-      } catch (error) {
-        pairingError = error;
-        logError("[PLAYCALL] Gagal meminta kode penautan:", error);
-        rejectConnectionWait?.(pairingError);
-      }
-    };
-
-    nextClient.on("auth_qr", () => {
-      void requestPairingCode();
-    });
-    nextClient.on("auth_pairing_required", () => {
-      void requestPairingCode();
-    });
-    nextClient.on("auth_paired", ({ credentials }) => {
-      console.log(`[PLAYCALL] Perangkat tertaut: ${credentials.meJid || "akun WhatsApp"}`);
-    });
-    nextClient.on("connection", event => {
-      clientConnected = event.status === "open";
-      console.log(`[PLAYCALL] Koneksi ${event.status}.`);
-    });
-    nextClient.on("voip_call_incoming", async call => {
-      const session = [...sessions.values()].find(item =>
-        !item.stopped &&
-        item.waitingForCall &&
-        normalizeJid(item.groupJid) === normalizeJid(call.groupJid)
-      );
-      if (!session) return;
-
-      session.waitingForCall = false;
-      session.callId = call.callId;
-      sessionsByCallId.set(call.callId, session);
-      console.log("[PLAYCALL] Panggilan masuk di grup Playcall.", {
-        groupJid: call.groupJid,
-        callId: call.callId,
-        isGroupCall: call.isGroupCall
-      });
-
-      try {
-        await nextClient.voip.acceptCall(call.callId);
-        await sendNotice(
-          session,
-          "Panggilan diterima. Menunggu koneksi aktif."
+    if (attachedEv !== sock.ev) {
+      attachedEv = sock.ev;
+      sock.ev.on("voip_call_incoming", async call => {
+        const session = [...sessions.values()].find(item =>
+          !item.stopped &&
+          item.waitingForCall &&
+          normalizeJid(item.groupJid) === normalizeJid(call.groupJid)
         );
-      } catch (error) {
-        logError("[PLAYCALL] Gagal bergabung ke panggilan masuk:", error);
+        if (!session) return;
+
+        session.waitingForCall = false;
+        session.callId = call.callId;
+        sessionsByCallId.set(call.callId, session);
+        console.log("[PLAYCALL] Panggilan masuk di grup Playcall.", {
+          groupJid: call.groupJid,
+          callId: call.callId,
+          isGroupCall: call.isGroupCall
+        });
+
+        try {
+          await sock.voip.acceptCall(call.callId);
+          await sendNotice(
+            session,
+            "Panggilan diterima. Menunggu koneksi aktif."
+          );
+        } catch (error) {
+          logError("[PLAYCALL] Gagal bergabung ke panggilan masuk:", error);
+          await deleteSession(session);
+          await sendNotice(
+            session,
+            `Bot gagal bergabung ke panggilan: ${error.message || error}`
+          );
+        }
+      });
+      sock.ev.on("voip_call_state", call => {
+        const session = sessionsByCallId.get(call.callId) ||
+          [...sessions.values()].find(item =>
+            !item.waitingForCall &&
+            normalizeJid(item.groupJid) === normalizeJid(call.groupJid)
+          );
+        if (!session || session.stopped) return;
+        session.callId = call.callId;
+        sessionsByCallId.set(call.callId, session);
+        if (call.stateData.state === "active" && !session.active) {
+          session.active = true;
+          void sendNotice(session, "Panggilan aktif.");
+          void startNextTrack(session);
+        }
+      });
+      sock.ev.on("voip_call_ended", async call => {
+        const session = sessionsByCallId.get(call.callId);
+        if (!session || session.stopped) return;
         await deleteSession(session);
         await sendNotice(
           session,
-          `Bot gagal bergabung ke panggilan: ${error.message || error}`
+          `Panggilan berakhir${call.stateData.endReason ? ` (${call.stateData.endReason})` : ""}.`
         );
-      }
-    });
-    nextClient.on("voip_call_state", call => {
-      const session = sessionsByCallId.get(call.callId) ||
-        [...sessions.values()].find(item =>
-          !item.waitingForCall &&
-          normalizeJid(item.groupJid) === normalizeJid(call.groupJid)
-        );
-      if (!session || session.stopped) return;
-      session.callId = call.callId;
-      sessionsByCallId.set(call.callId, session);
-      if (call.stateData.state === "active" && !session.active) {
-        session.active = true;
-        void sendNotice(session, "Panggilan aktif.");
-        void startNextTrack(session);
-      }
-    });
-    nextClient.on("voip_call_ended", async call => {
-      const session = sessionsByCallId.get(call.callId);
-      if (!session || session.stopped) return;
-      await deleteSession(session);
-      await sendNotice(
-        session,
-        `Panggilan berakhir${call.stateData.endReason ? ` (${call.stateData.endReason})` : ""}.`
-      );
-    });
-    nextClient.on("voip_call_error", error => {
-      logError("[PLAYCALL] Kesalahan panggilan:", error);
-    });
-
-    client = nextClient;
-    await nextClient.connect();
-    if (!clientConnected) {
-      await new Promise((resolve, reject) => {
-        const onConnection = event => {
-          if (event.status !== "open") return;
-          nextClient.off("connection", onConnection);
-          rejectConnectionWait = null;
-          resolve();
-        };
-        rejectConnectionWait = error => {
-          nextClient.off("connection", onConnection);
-          rejectConnectionWait = null;
-          reject(error);
-        };
-        nextClient.on("connection", onConnection);
-        if (pairingError) {
-          rejectConnectionWait(pairingError);
-        } else if (clientConnected) {
-          nextClient.off("connection", onConnection);
-          rejectConnectionWait = null;
-          resolve();
-        }
+      });
+      sock.ev.on("voip_call_error", error => {
+        logError("[PLAYCALL] Kesalahan panggilan:", error);
       });
     }
+
+    client = nextClient;
+    clientConnected = true;
+    console.log("[PLAYCALL] VoIP siap di sesi bot utama (satu sesi auth).");
     return nextClient;
   })().catch(error => {
     client = null;

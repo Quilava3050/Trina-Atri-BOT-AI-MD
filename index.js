@@ -179,7 +179,9 @@ async function startBot() {
       }
       return sock;
     },
-    logger: pino({ level: "silent" })
+    logger: pino({ level: "silent" }),
+    // Playcall/VoIP satu sesi auth (sock.voip Trina, mesin vendor zapo).
+    voip: { enabled: true, maxConcurrentCalls: 1, logLevel: "warn", mlowRed: true }
   });
   attachOfferCall(sock);
   global.conn = sock;
