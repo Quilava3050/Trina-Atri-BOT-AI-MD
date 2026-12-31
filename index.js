@@ -220,7 +220,9 @@ async function startBot() {
     logger: pino({ level: "silent" }),
     // Playcall/VoIP satu sesi auth (sock.voip Trina, mesin vendor zapo).
     voip: { enabled: true, maxConcurrentCalls: 1, logLevel: "warn", mlowRed: true },
-    aiLabel: true
+    // aiLabel dimatikan: server WA diam-diam membuang pesan berlabel AI
+    // dari nomor ini, private chat jadi tidak terbalas (2026-12-31).
+    aiLabel: false
   });
   attachOfferCall(sock);
   global.conn = sock;
